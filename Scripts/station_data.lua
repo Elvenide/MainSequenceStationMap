@@ -294,12 +294,12 @@ local CachedWallPropCount = 0
 local MAX_WALL_CUSTOM_PROPS = 18000
 local StructColliderPropsState = nil -- nil = untested, true = supported, false = unsupported
 
-local ALLOWED_NATIVE_WALL_ANCHOR_CLASSES = {
-    ["/Script/MainSequence.CharacterCollisionEnvironment"] = true,
-    ["/Script/MainSequence.StationObject"] = true,
-    ["/Script/Engine.GameInstance"] = true,
-    ["/Script/Engine.LocalPlayer"] = true,
-    ["/Script/Engine.GameViewportClient"] = true,
+local DISALLOWED_WALL_ANCHOR_CLASSES = {
+    ["/Script/CoreUObject.Object"] = true,
+    ["/Script/Engine.Actor"] = true,
+    ["/Script/Engine.ActorComponent"] = true,
+    ["/Script/Engine.World"] = true,
+    ["/Script/Engine.Level"] = true,
 }
 
 local function TryEnsureStructColliderProps(cols, refCid1)
@@ -426,7 +426,7 @@ local function OpenStationWallColliderReader(station)
         local okF, full = pcall(function() return cls:GetFullName() end)
         if not okF or type(full) ~= "string" then return nil end
         local cp = full:match("^%S+ (.+)$") or full
-        if cp and cp:sub(1, 8) == "/Script/" and ALLOWED_NATIVE_WALL_ANCHOR_CLASSES[cp] then
+        if cp and cp:sub(1, 8) == "/Script/" and not DISALLOWED_WALL_ANCHOR_CLASSES[cp] then
             local entry = { obj = obj, addr = addr, clsPath = cp }
             CachedWallAnchors[addr] = entry
             return entry
@@ -453,24 +453,35 @@ local function OpenStationWallColliderReader(station)
         end
     end
     if not anchor then
-        for _, singletonCls in ipairs({ "GameInstance", "LocalPlayer", "GameViewportClient" }) do
-            local okF, obj = pcall(FindFirstOf, singletonCls)
-            if okF and Core.IsValidObj(obj) then
-                local e = recordNativeAnchor(obj)
-                if fitsRange(e) then anchor = e break end
+        for _, searchCls in ipairs({
+            "CharacterCollisionEnvironment", "GameInstance", "LocalPlayer", "GameViewportClient",
+            "DMSWorldSubsystem", "DMSWorld", "StationObject", "DMSObject",
+        }) do
+            local okL, list = pcall(FindAllOf, searchCls)
+            if okL and list then
+                for i = 1, #list do
+                    local obj = list[i]
+                    if Core.IsValidObj(obj) then
+                        local addr = obj:GetAddress()
+                        if type(addr) == "number" then
+                            local dMin = dataAddr - addr
+                            local dMax = maxByteAddr - addr
+                            if dMin >= 0 and dMax >= 0 and dMax <= 0x7FFFFFFF then
+                                local e = recordNativeAnchor(obj)
+                                if e then
+                                    anchor = e
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
             end
+            if anchor then break end
         end
     end
     if not anchor then
-        local okS, stList = pcall(FindAllOf, "StationObject")
-        if okS and stList then
-            for i = 1, #stList do
-                local e = recordNativeAnchor(stList[i])
-                if fitsRange(e) then anchor = e break end
-            end
-        end
-    end
-    if not anchor then
+        Core.Log(string.format("[StationData] WallColliders skipped: no native /Script/ anchor within +2GB below 0x%X (num=%d)", dataAddr, num))
         return nil, nil, "no_anchor"
     end
 
