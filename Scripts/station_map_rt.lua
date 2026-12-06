@@ -1404,27 +1404,48 @@ local function SmoothWallColliders(rawWalls)
         end
     end
 
-    -- Build adjacency between short wall boxes (kind=1,2) that touch/overlap and step in both X and Y
+    -- Build adjacency between short wall boxes (kind=1,2) via 600cm spatial hash (O(N) instead of O(N^2))
     local diagAdj = {}
     local hasDiagStep = {}
+    local stepGrid = {}
+    local STEP_CELL = 600.0
     for i = 1, n do
         if kind[i] == 1 or kind[i] == 2 then
             local wi, di = rawWalls[i], dims[i]
-            for j = i + 1, n do
-                if kind[j] == 1 or kind[j] == 2 then
-                    local wj, dj = rawWalls[j], dims[j]
-                    local dx = math.abs(wi.cx - wj.cx)
-                    local dy = math.abs(wi.cy - wj.cy)
-                    if dx <= (di.ex + dj.ex + 25.0) and dy <= (di.ey + dj.ey + 25.0) then
-                        -- True diagonal/staircase step: centers offset in BOTH X and Y
-                        if dx >= 25.0 and dy >= 25.0 then
-                            diagAdj[i] = diagAdj[i] or {}
-                            diagAdj[j] = diagAdj[j] or {}
-                            diagAdj[i][#diagAdj[i] + 1] = j
-                            diagAdj[j][#diagAdj[j] + 1] = i
-                            hasDiagStep[i] = true
-                            hasDiagStep[j] = true
+            local pad = 30.0
+            local gx0 = math.floor((wi.cx - di.ex - pad) / STEP_CELL)
+            local gx1 = math.floor((wi.cx + di.ex + pad) / STEP_CELL)
+            local gy0 = math.floor((wi.cy - di.ey - pad) / STEP_CELL)
+            local gy1 = math.floor((wi.cy + di.ey + pad) / STEP_CELL)
+            local seenNb = {}
+            for gx = gx0, gx1 do
+                for gy = gy0, gy1 do
+                    local bk = gx .. "," .. gy
+                    local b = stepGrid[bk]
+                    if b then
+                        for bi = 1, #b do
+                            local j = b[bi]
+                            if not seenNb[j] then
+                                seenNb[j] = true
+                                local wj, dj = rawWalls[j], dims[j]
+                                local dx = math.abs(wi.cx - wj.cx)
+                                local dy = math.abs(wi.cy - wj.cy)
+                                if dx <= (di.ex + dj.ex + 25.0) and dy <= (di.ey + dj.ey + 25.0) then
+                                    -- True diagonal/staircase step: centers offset in BOTH X and Y
+                                    if dx >= 25.0 and dy >= 25.0 then
+                                        diagAdj[i] = diagAdj[i] or {}
+                                        diagAdj[j] = diagAdj[j] or {}
+                                        diagAdj[i][#diagAdj[i] + 1] = j
+                                        diagAdj[j][#diagAdj[j] + 1] = i
+                                        hasDiagStep[i] = true
+                                        hasDiagStep[j] = true
+                                    end
+                                end
+                            end
                         end
+                        b[#b + 1] = i
+                    else
+                        stepGrid[bk] = { i }
                     end
                 end
             end
@@ -1683,9 +1704,8 @@ local function SmoothWallColliders(rawWalls)
     return straightWalls, smoothSegs
 end
 
--- Computes exact interior floor fill rectangles via LOCAL per-platform 25cm exterior BFS flood-fill
--- (immune to cross-station dock/airlock leaks!) + greedy 2D meshing, open-air dock pads, and smoothed walls.
-function RT.BuildFloorGeometry(floor)
+-- Creates an incremental per-platform floor geometry state (O(N) spatial-hashed wall & neighbor queries).
+local function CreateFloorGeometryState(floor)
     local straightWalls, smoothSegs = SmoothWallColliders(floor and floor.walls or nil)
     local allWalls = {}
     for i = 1, #straightWalls do allWalls[#allWalls + 1] = straightWalls[i] end
@@ -1696,7 +1716,7 @@ function RT.BuildFloorGeometry(floor)
     local floorRects = {}
 
     if #platforms == 0 then
-        return { floorRects = floorRects, openPads = openPads, walls = allWalls }
+        return { done = true, result = { floorRects = floorRects, openPads = openPads, walls = allWalls } }
     end
 
     if #allWalls == 0 then
@@ -1704,224 +1724,347 @@ function RT.BuildFloorGeometry(floor)
             local b = platforms[i].bounds
             openPads[#openPads + 1] = { cx = b.cx, cy = b.cy, w = b.ex * 2.0, h = b.ey * 2.0 }
         end
-        return { floorRects = floorRects, openPads = openPads, walls = allWalls }
+        return { done = true, result = { floorRects = floorRects, openPads = openPads, walls = allWalls } }
     end
 
-    -- Helper: check if a world point (px, py) lies inside ANY other platform's bounding box
-    -- (meaning that edge of the current platform connects to an adjacent module, NOT exterior empty space!)
-    local function isCoveredByOtherPlatform(selfIdx, px, py)
-        for j = 1, #platforms do
-            if j ~= selfIdx then
-                local ob = platforms[j].bounds
-                if px >= (ob.cx - ob.ex - 15.0) and px <= (ob.cx + ob.ex + 15.0)
-                    and py >= (ob.cy - ob.ey - 15.0) and py <= (ob.cy + ob.ey + 15.0)
-                then
-                    return true
-                end
+    -- Spatial hashes (1200cm cells) for O(1) per-platform wall and neighbor-platform lookup
+    local GRID_CELL = 1200.0
+    local straightGrid = {}
+    for i = 1, #straightWalls do
+        local sw = straightWalls[i]
+        local gx0 = math.floor((sw.minX - 65.0) / GRID_CELL)
+        local gx1 = math.floor((sw.maxX + 65.0) / GRID_CELL)
+        local gy0 = math.floor((sw.minY - 65.0) / GRID_CELL)
+        local gy1 = math.floor((sw.maxY + 65.0) / GRID_CELL)
+        for gx = gx0, gx1 do
+            for gy = gy0, gy1 do
+                local k = gx .. "," .. gy
+                local b = straightGrid[k]
+                if not b then b = {}; straightGrid[k] = b end
+                b[#b + 1] = sw
             end
         end
-        return false
     end
 
-    -- Process each platform independently on a crisp 25cm local grid (only ~48x48 cells per module!).
-    -- Local per-platform trimming guarantees ONE open dock or airlock can NEVER leak into other rooms!
-    for pIdx = 1, #platforms do
+    local smoothGrid = {}
+    for i = 1, #smoothSegs do
+        local s = smoothSegs[i]
+        local sMinX, sMaxX = math.min(s.x1, s.x2) - s.h - 65.0, math.max(s.x1, s.x2) + s.h + 65.0
+        local sMinY, sMaxY = math.min(s.y1, s.y2) - s.h - 65.0, math.max(s.y1, s.y2) + s.h + 65.0
+        local gx0 = math.floor(sMinX / GRID_CELL)
+        local gx1 = math.floor(sMaxX / GRID_CELL)
+        local gy0 = math.floor(sMinY / GRID_CELL)
+        local gy1 = math.floor(sMaxY / GRID_CELL)
+        for gx = gx0, gx1 do
+            for gy = gy0, gy1 do
+                local k = gx .. "," .. gy
+                local b = smoothGrid[k]
+                if not b then b = {}; smoothGrid[k] = b end
+                b[#b + 1] = s
+            end
+        end
+    end
+
+    local platGrid = {}
+    for j = 1, #platforms do
+        local ob = platforms[j].bounds
+        local gx0 = math.floor((ob.cx - ob.ex - 80.0) / GRID_CELL)
+        local gx1 = math.floor((ob.cx + ob.ex + 80.0) / GRID_CELL)
+        local gy0 = math.floor((ob.cy - ob.ey - 80.0) / GRID_CELL)
+        local gy1 = math.floor((ob.cy + ob.ey + 80.0) / GRID_CELL)
+        for gx = gx0, gx1 do
+            for gy = gy0, gy1 do
+                local k = gx .. "," .. gy
+                local b = platGrid[k]
+                if not b then b = {}; platGrid[k] = b end
+                b[#b + 1] = j
+            end
+        end
+    end
+
+    local function processPlatform(pIdx)
         local b = platforms[pIdx].bounds
         local pMinX, pMaxX = b.cx - b.ex, b.cx + b.ex
         local pMinY, pMaxY = b.cy - b.ey, b.cy + b.ey
         local spanX = math.max(50.0, pMaxX - pMinX)
         local spanY = math.max(50.0, pMaxY - pMinY)
 
-        -- Gather walls overlapping this platform (with small margin for border walls)
+        local gx0 = math.floor((pMinX - 80.0) / GRID_CELL)
+        local gx1 = math.floor((pMaxX + 80.0) / GRID_CELL)
+        local gy0 = math.floor((pMinY - 80.0) / GRID_CELL)
+        local gy1 = math.floor((pMaxY + 80.0) / GRID_CELL)
+
+        -- Gather walls & neighbor platforms overlapping this platform in O(1) via spatial hash
         local padM = 60.0
         local locStraight = {}
-        for i = 1, #straightWalls do
-            local sw = straightWalls[i]
-            if sw.maxX >= (pMinX - padM) and sw.minX <= (pMaxX + padM)
-                and sw.maxY >= (pMinY - padM) and sw.minY <= (pMaxY + padM)
-            then
-                locStraight[#locStraight + 1] = sw
-            end
-        end
+        local seenSW = {}
         local locSmooth = {}
-        for i = 1, #smoothSegs do
-            local s = smoothSegs[i]
-            local sMinX, sMaxX = math.min(s.x1, s.x2) - s.h, math.max(s.x1, s.x2) + s.h
-            local sMinY, sMaxY = math.min(s.y1, s.y2) - s.h, math.max(s.y1, s.y2) + s.h
-            if sMaxX >= (pMinX - padM) and sMinX <= (pMaxX + padM)
-                and sMaxY >= (pMinY - padM) and sMinY <= (pMaxY + padM)
-            then
-                locSmooth[#locSmooth + 1] = s
+        local seenSM = {}
+        local adjPlats = {}
+        local seenP = {}
+        for gx = gx0, gx1 do
+            for gy = gy0, gy1 do
+                local k = gx .. "," .. gy
+                local swB = straightGrid[k]
+                if swB then
+                    for i = 1, #swB do
+                        local sw = swB[i]
+                        if not seenSW[sw] then
+                            seenSW[sw] = true
+                            if sw.maxX >= (pMinX - padM) and sw.minX <= (pMaxX + padM)
+                                and sw.maxY >= (pMinY - padM) and sw.minY <= (pMaxY + padM)
+                            then
+                                locStraight[#locStraight + 1] = sw
+                            end
+                        end
+                    end
+                end
+                local smB = smoothGrid[k]
+                if smB then
+                    for i = 1, #smB do
+                        local s = smB[i]
+                        if not seenSM[s] then
+                            seenSM[s] = true
+                            local sMinX, sMaxX = math.min(s.x1, s.x2) - s.h, math.max(s.x1, s.x2) + s.h
+                            local sMinY, sMaxY = math.min(s.y1, s.y2) - s.h, math.max(s.y1, s.y2) + s.h
+                            if sMaxX >= (pMinX - padM) and sMinX <= (pMaxX + padM)
+                                and sMaxY >= (pMinY - padM) and sMinY <= (pMaxY + padM)
+                            then
+                                locSmooth[#locSmooth + 1] = s
+                            end
+                        end
+                    end
+                end
+                local pB = platGrid[k]
+                if pB then
+                    for i = 1, #pB do
+                        local j = pB[i]
+                        if j ~= pIdx and not seenP[j] then
+                            seenP[j] = true
+                            adjPlats[#adjPlats + 1] = platforms[j].bounds
+                        end
+                    end
+                end
             end
         end
 
         if #locStraight == 0 and #locSmooth == 0 then
-            -- Unwalled exterior pad (e.g. Industrial Dock / Ship Landing Pad)
             openPads[#openPads + 1] = { cx = b.cx, cy = b.cy, w = spanX, h = spanY }
-        else
-            local cell = (#platforms > 16) and 50.0 or 25.0
-            if (math.ceil(spanX / cell) * math.ceil(spanY / cell)) > 12000 then
-                cell = 50.0
-            end
-            local cols = math.max(2, math.ceil(spanX / cell))
-            local rows = math.max(2, math.ceil(spanY / cell))
-            local total = cols * rows
+            return
+        end
 
-            -- 1 = candidate interior floor, 2 = wall barrier, 3 = exterior overhang, 4 = emitted
-            local grid = {}
-            for i = 1, total do grid[i] = 1 end
-
-            local function clampX(ix) if ix < 0 then return 0 elseif ix >= cols then return cols - 1 else return ix end end
-            local function clampY(iy) if iy < 0 then return 0 elseif iy >= rows then return rows - 1 else return iy end end
-            local function toIdx(ix, iy) return iy * cols + ix + 1 end
-
-            -- Rasterize straight walls at exact bounds (25cm grid keeps interior pillars flush with zero halo!)
-            for i = 1, #locStraight do
-                local sw = locStraight[i]
-                local x0 = math.floor((sw.minX + 1.0 - pMinX) / cell)
-                local x1 = math.floor((sw.maxX - 1.0 - pMinX) / cell)
-                local y0 = math.floor((sw.minY + 1.0 - pMinY) / cell)
-                local y1 = math.floor((sw.maxY - 1.0 - pMinY) / cell)
-                if x1 >= 0 and x0 < cols and y1 >= 0 and y0 < rows then
-                    x0 = clampX(x0); x1 = clampX(x1)
-                    y0 = clampY(y0); y1 = clampY(y1)
-                    for iy = y0, y1 do
-                        local rowBase = iy * cols + 1
-                        for ix = x0, x1 do
-                            grid[rowBase + ix] = 2
-                        end
-                    end
+        local function isCoveredByNeighbor(px, py)
+            for i = 1, #adjPlats do
+                local ob = adjPlats[i]
+                if px >= (ob.cx - ob.ex - 15.0) and px <= (ob.cx + ob.ex + 15.0)
+                    and py >= (ob.cy - ob.ey - 15.0) and py <= (ob.cy + ob.ey + 15.0)
+                then
+                    return true
                 end
             end
+            return false
+        end
 
-            -- Rasterize smooth diagonal/curved wall centerlines (4-connected watertight at 25cm resolution!)
-            local stepCm = cell * 0.35
-            for i = 1, #locSmooth do
-                local s = locSmooth[i]
-                local steps = math.max(1, math.ceil(s.w / stepCm))
-                local prevIx, prevIy = nil, nil
-                for k = 0, steps do
-                    local t = k / steps
-                    local px = s.x1 + (s.x2 - s.x1) * t
-                    local py = s.y1 + (s.y2 - s.y1) * t
-                    local ix = math.floor((px - pMinX) / cell)
-                    local iy = math.floor((py - pMinY) / cell)
-                    if ix >= 0 and ix < cols and iy >= 0 and iy < rows then
-                        grid[toIdx(ix, iy)] = 2
-                        if prevIx and prevIy and ix ~= prevIx and iy ~= prevIy then
-                            if prevIy >= 0 and prevIy < rows then
-                                grid[toIdx(ix, prevIy)] = 2
-                            end
-                        end
-                    end
-                    prevIx, prevIy = ix, iy
-                end
-            end
+        local cell = (#platforms > 16) and 50.0 or 25.0
+        if (math.ceil(spanX / cell) * math.ceil(spanY / cell)) > 12000 then
+            cell = 50.0
+        end
+        local cols = math.max(2, math.ceil(spanX / cell))
+        local rows = math.max(2, math.ceil(spanY / cell))
+        local total = cols * rows
 
-            -- Seed local BFS ONLY along exterior border cells (border cells whose outside neighbor
-            -- is empty void, NOT covered by an adjacent platform!)
-            local q = {}
-            local qh, qt = 1, 0
-            local function trySeed(ix, iy, outX, outY)
-                local idx = toIdx(ix, iy)
-                if grid[idx] == 1 and not isCoveredByOtherPlatform(pIdx, outX, outY) then
-                    grid[idx] = 3
-                    qt = qt + 1
-                    q[qt] = idx
-                end
-            end
-            for ix = 0, cols - 1 do
-                local cxCell = pMinX + (ix + 0.5) * cell
-                trySeed(ix, 0,        cxCell, pMinY - cell)
-                trySeed(ix, rows - 1, cxCell, pMaxY + cell)
-            end
-            for iy = 0, rows - 1 do
-                local cyCell = pMinY + (iy + 0.5) * cell
-                trySeed(0,        iy, pMinX - cell, cyCell)
-                trySeed(cols - 1, iy, pMaxX + cell, cyCell)
-            end
+        -- 1 = candidate interior floor, 2 = wall barrier, 3 = exterior overhang, 4 = emitted
+        local grid = {}
+        for i = 1, total do grid[i] = 1 end
 
-            while qh <= qt do
-                local idx = q[qh]; qh = qh + 1
-                local ix = (idx - 1) % cols
-                local iy = math.floor((idx - 1) / cols)
-                if ix > 0        then local n1 = idx - 1;    if grid[n1] == 1 then grid[n1] = 3; qt = qt + 1; q[qt] = n1 end end
-                if ix < cols - 1 then local n2 = idx + 1;    if grid[n2] == 1 then grid[n2] = 3; qt = qt + 1; q[qt] = n2 end end
-                if iy > 0        then local n3 = idx - cols; if grid[n3] == 1 then grid[n3] = 3; qt = qt + 1; q[qt] = n3 end end
-                if iy < rows - 1 then local n4 = idx + cols; if grid[n4] == 1 then grid[n4] = 3; qt = qt + 1; q[qt] = n4 end end
-            end
+        local function clampX(ix) if ix < 0 then return 0 elseif ix >= cols then return cols - 1 else return ix end end
+        local function clampY(iy) if iy < 0 then return 0 elseif iy >= rows then return rows - 1 else return iy end end
+        local function toIdx(ix, iy) return iy * cols + ix + 1 end
 
-            -- Count remaining enclosed interior vs erased exterior cells
-            local enclosedCnt, extCnt = 0, 0
-            for i = 1, total do
-                local v = grid[i]
-                if v == 1 then enclosedCnt = enclosedCnt + 1
-                elseif v == 3 then extCnt = extCnt + 1 end
-            end
-
-            local nonWallCnt = enclosedCnt + extCnt
-            if nonWallCnt > 0 and (enclosedCnt / nonWallCnt) < 0.15 then
-                -- Open dock / airlock room where exterior BFS reached the whole interior:
-                -- NEVER leave a room blank; preserve it cleanly as an open pad!
-                openPads[#openPads + 1] = { cx = b.cx, cy = b.cy, w = spanX, h = spanY }
-            elseif extCnt == 0 then
-                -- Fully enclosed rectangular module (0 exterior overhang): emit 1 clean rectangle!
-                floorRects[#floorRects + 1] = { cx = b.cx, cy = b.cy, w = spanX, h = spanY }
-            else
-                -- Shaped module (triangle, thin bay, circular dome): greedy-mesh ONLY enclosed cells (grid == 1)
-                for iy = 0, rows - 1 do
+        for i = 1, #locStraight do
+            local sw = locStraight[i]
+            local x0 = math.floor((sw.minX + 1.0 - pMinX) / cell)
+            local x1 = math.floor((sw.maxX - 1.0 - pMinX) / cell)
+            local y0 = math.floor((sw.minY + 1.0 - pMinY) / cell)
+            local y1 = math.floor((sw.maxY - 1.0 - pMinY) / cell)
+            if x1 >= 0 and x0 < cols and y1 >= 0 and y0 < rows then
+                x0 = clampX(x0); x1 = clampX(x1)
+                y0 = clampY(y0); y1 = clampY(y1)
+                for iy = y0, y1 do
                     local rowBase = iy * cols + 1
-                    local ix = 0
-                    while ix < cols do
-                        if grid[rowBase + ix] == 1 then
-                            local runW = 1
-                            while (ix + runW) < cols and grid[rowBase + ix + runW] == 1 do
-                                runW = runW + 1
-                            end
-                            local runH = 1
-                            while (iy + runH) < rows do
-                                local nextBase = (iy + runH) * cols + 1
-                                local allOne = true
-                                for k = 0, runW - 1 do
-                                    if grid[nextBase + ix + k] ~= 1 then
-                                        allOne = false
-                                        break
-                                    end
-                                end
-                                if not allOne then break end
-                                runH = runH + 1
-                            end
-                            for dy = 0, runH - 1 do
-                                local mBase = (iy + dy) * cols + 1
-                                for dx = 0, runW - 1 do
-                                    grid[mBase + ix + dx] = 4
-                                end
-                            end
-                            local rx0 = pMinX + ix * cell
-                            local ry0 = pMinY + iy * cell
-                            local rx1 = math.min(pMaxX, rx0 + runW * cell)
-                            local ry1 = math.min(pMaxY, ry0 + runH * cell)
-                            floorRects[#floorRects + 1] = {
-                                cx = (rx0 + rx1) * 0.5,
-                                cy = (ry0 + ry1) * 0.5,
-                                w = rx1 - rx0,
-                                h = ry1 - ry0,
-                            }
-                            ix = ix + runW
-                        else
-                            ix = ix + 1
+                    for ix = x0, x1 do
+                        grid[rowBase + ix] = 2
+                    end
+                end
+            end
+        end
+
+        local stepCm = cell * 0.35
+        for i = 1, #locSmooth do
+            local s = locSmooth[i]
+            local steps = math.max(1, math.ceil(s.w / stepCm))
+            local prevIx, prevIy = nil, nil
+            for k = 0, steps do
+                local t = k / steps
+                local px = s.x1 + (s.x2 - s.x1) * t
+                local py = s.y1 + (s.y2 - s.y1) * t
+                local ix = math.floor((px - pMinX) / cell)
+                local iy = math.floor((py - pMinY) / cell)
+                if ix >= 0 and ix < cols and iy >= 0 and iy < rows then
+                    grid[toIdx(ix, iy)] = 2
+                    if prevIx and prevIy and ix ~= prevIx and iy ~= prevIy then
+                        if prevIy >= 0 and prevIy < rows then
+                            grid[toIdx(ix, prevIy)] = 2
                         end
+                    end
+                end
+                prevIx, prevIy = ix, iy
+            end
+        end
+
+        local q = {}
+        local qh, qt = 1, 0
+        local function trySeed(ix, iy, outX, outY)
+            local idx = toIdx(ix, iy)
+            if grid[idx] == 1 and not isCoveredByNeighbor(outX, outY) then
+                grid[idx] = 3
+                qt = qt + 1
+                q[qt] = idx
+            end
+        end
+        for ix = 0, cols - 1 do
+            local cxCell = pMinX + (ix + 0.5) * cell
+            trySeed(ix, 0,        cxCell, pMinY - cell)
+            trySeed(ix, rows - 1, cxCell, pMaxY + cell)
+        end
+        for iy = 0, rows - 1 do
+            local cyCell = pMinY + (iy + 0.5) * cell
+            trySeed(0,        iy, pMinX - cell, cyCell)
+            trySeed(cols - 1, iy, pMaxX + cell, cyCell)
+        end
+
+        while qh <= qt do
+            local idx = q[qh]; qh = qh + 1
+            local ix = (idx - 1) % cols
+            local iy = math.floor((idx - 1) / cols)
+            if ix > 0        then local n1 = idx - 1;    if grid[n1] == 1 then grid[n1] = 3; qt = qt + 1; q[qt] = n1 end end
+            if ix < cols - 1 then local n2 = idx + 1;    if grid[n2] == 1 then grid[n2] = 3; qt = qt + 1; q[qt] = n2 end end
+            if iy > 0        then local n3 = idx - cols; if grid[n3] == 1 then grid[n3] = 3; qt = qt + 1; q[qt] = n3 end end
+            if iy < rows - 1 then local n4 = idx + cols; if grid[n4] == 1 then grid[n4] = 3; qt = qt + 1; q[qt] = n4 end end
+        end
+
+        local enclosedCnt, extCnt = 0, 0
+        for i = 1, total do
+            local v = grid[i]
+            if v == 1 then enclosedCnt = enclosedCnt + 1
+            elseif v == 3 then extCnt = extCnt + 1 end
+        end
+
+        local nonWallCnt = enclosedCnt + extCnt
+        if nonWallCnt > 0 and (enclosedCnt / nonWallCnt) < 0.15 then
+            openPads[#openPads + 1] = { cx = b.cx, cy = b.cy, w = spanX, h = spanY }
+        elseif extCnt == 0 then
+            floorRects[#floorRects + 1] = { cx = b.cx, cy = b.cy, w = spanX, h = spanY }
+        else
+            for iy = 0, rows - 1 do
+                local rowBase = iy * cols + 1
+                local ix = 0
+                while ix < cols do
+                    if grid[rowBase + ix] == 1 then
+                        local runW = 1
+                        while (ix + runW) < cols and grid[rowBase + ix + runW] == 1 do
+                            runW = runW + 1
+                        end
+                        local runH = 1
+                        while (iy + runH) < rows do
+                            local nextBase = (iy + runH) * cols + 1
+                            local allOne = true
+                            for k = 0, runW - 1 do
+                                if grid[nextBase + ix + k] ~= 1 then
+                                    allOne = false
+                                    break
+                                end
+                            end
+                            if not allOne then break end
+                            runH = runH + 1
+                        end
+                        for dy = 0, runH - 1 do
+                            local mBase = (iy + dy) * cols + 1
+                            for dx = 0, runW - 1 do
+                                grid[mBase + ix + dx] = 4
+                            end
+                        end
+                        local rx0 = pMinX + ix * cell
+                        local ry0 = pMinY + iy * cell
+                        local rx1 = math.min(pMaxX, rx0 + runW * cell)
+                        local ry1 = math.min(pMaxY, ry0 + runH * cell)
+                        floorRects[#floorRects + 1] = {
+                            cx = (rx0 + rx1) * 0.5,
+                            cy = (ry0 + ry1) * 0.5,
+                            w = rx1 - rx0,
+                            h = ry1 - ry0,
+                        }
+                        ix = ix + runW
+                    else
+                        ix = ix + 1
                     end
                 end
             end
         end
     end
 
+    local pCursor = 1
+    local totalP = #platforms
     return {
-        floorRects = floorRects,
-        openPads = openPads,
-        walls = allWalls,
+        done = false,
+        step = function(budgetSec)
+            local deadline = os.clock() + (budgetSec or 0.0025)
+            local processed = 0
+            while pCursor <= totalP and (processed < 4 or os.clock() < deadline) do
+                processPlatform(pCursor)
+                pCursor = pCursor + 1
+                processed = processed + 1
+            end
+            if pCursor > totalP then
+                return true, { floorRects = floorRects, openPads = openPads, walls = allWalls }
+            end
+            return false, nil
+        end,
+        runAll = function()
+            while pCursor <= totalP do
+                processPlatform(pCursor)
+                pCursor = pCursor + 1
+            end
+            return { floorRects = floorRects, openPads = openPads, walls = allWalls }
+        end,
     }
+end
+
+-- Computes exact interior floor fill rectangles via LOCAL per-platform exterior BFS flood-fill
+-- (immune to cross-station dock/airlock leaks!) + greedy 2D meshing, open-air dock pads, and smoothed walls.
+function RT.BuildFloorGeometry(floor)
+    local st = CreateFloorGeometryState(floor)
+    if st.done then return st.result end
+    return st.runAll()
+end
+
+-- Time-sliced async version of BuildFloorGeometry so large stations never hitch before drawing starts.
+function RT.BuildFloorGeometryAsync(floor, onDone, isCancelled)
+    local st = CreateFloorGeometryState(floor)
+    if st.done then
+        if type(onDone) == "function" then onDone(st.result) end
+        return
+    end
+    local function pump()
+        if type(isCancelled) == "function" and isCancelled() then return end
+        local finished, res = st.step(0.0025)
+        if finished then
+            if type(onDone) == "function" then onDone(res) end
+        else
+            ExecuteInGameThreadAfterFrames(1, pump)
+        end
+    end
+    ExecuteInGameThreadAfterFrames(1, pump)
 end
 
 return RT

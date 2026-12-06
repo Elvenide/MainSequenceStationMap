@@ -1517,13 +1517,22 @@ local function ComputePendingMaterialSummary(pc)
         end
     end
 
-    -- 1. Build costs from pending ghosts
+    -- 1. Build costs from pending ghosts (zero per-ghost table allocations via Perf.BuildableCostCache)
     for _, g in ipairs(PendingGhosts) do
         if g and Core.IsValidObj(g.buildable) then
-            local bCosts = {}
-            CollectBuildableCosts(g.buildable, 1, bCosts)
-            for _, entry in pairs(bCosts) do
-                addDelta(entry.item, entry.amount)
+            local bAddr = g.buildable:GetAddress()
+            local cached = bAddr and Perf.BuildableCostCache and Perf.BuildableCostCache[bAddr]
+            if cached then
+                for ci = 1, #cached do
+                    local ce = cached[ci]
+                    addDelta(ce.item, ce.amount)
+                end
+            else
+                local bCosts = {}
+                CollectBuildableCosts(g.buildable, 1, bCosts)
+                for _, entry in pairs(bCosts) do
+                    addDelta(entry.item, entry.amount)
+                end
             end
         end
     end
@@ -2781,11 +2790,11 @@ local function RenderDashedLine(outer, canvas, x1, y1, x2, y2, col, thickness, d
     end
 end
 
-local function CreateMachineVisualWidget(parentWindow, pc, outer, targetCanvas, mx, my, pxW, pxH, yawDeg, cat, spriteEntry, isGhost, validGhost, zBase, hasBottomOverlay, outWidgets)
+local function CreateMachineVisualWidget(parentWindow, pc, outer, targetCanvas, mx, my, pxW, pxH, yawDeg, cat, spriteEntry, isGhost, validGhost, zBase, hasBottomOverlay, outWidgets, compactGhost)
     local fillW = math.max(6.0, pxW - 2.0)
     local fillH = math.max(6.0, pxH - 2.0)
 
-    -- Fast 2D conveyor belt visual: 4 borders directly on targetCanvas (no per-tile CanvasPanel wrapper!)
+    -- Fast 2D conveyor belt visual: 1 border in compact ghost mode, 4 borders otherwise (no per-tile CanvasPanel wrapper!)
     if cat == "Conveyor" then
         local tier = (spriteEntry and spriteEntry.tier) or 1
         local tierDark = (tier == 1) and 1.0 or ((tier == 2) and 0.78 or 0.62)
@@ -2793,6 +2802,11 @@ local function CreateMachineVisualWidget(parentWindow, pc, outer, targetCanvas, 
             or { R = 0.22 * tierDark, G = 0.24 * tierDark, B = 0.27 * tierDark, A = 0.96 }
         local bdrCol = isGhost and (validGhost and COLORS.GhostBorderOk or COLORS.GhostBorderBad)
             or { R = 0.06, G = 0.07, B = 0.09, A = 0.98 }
+        if isGhost and compactGhost then
+            local bCompact = AddBorderFast(outer, targetCanvas, mx, my, fillW, fillH, bgCol, zBase + 1)
+            if outWidgets and bCompact then outWidgets[#outWidgets + 1] = bCompact end
+            return bCompact
+        end
         local railCol = isGhost and bdrCol or { R = 0.05, G = 0.06, B = 0.08, A = 0.98 }
         local arrowCol = isGhost and bdrCol or GetTierArrowColor(tier)
 
@@ -2947,7 +2961,7 @@ local function AddSplitterOrBalancerChevrons(outer, canvas, mx, my, pxW, pxH, ya
 end
 
 local REPLACE_ICON_COL = { R = 0.85, G = 0.97, B = 1.00, A = 0.98 }
-local function DrawReplaceIcon(outer, canvas, cx, cy, pxW, pxH, zOrder)
+local function DrawReplaceIcon(outer, canvas, cx, cy, pxW, pxH, zOrder, outWidgets)
     -- Crisp opposing horizontal swap arrows (⇄) centered on the blue replace ghost
     local dim = math.max(12.0, math.min(pxW, pxH) * 0.44)
     local barLen = dim * 0.72
@@ -2956,21 +2970,29 @@ local function DrawReplaceIcon(outer, canvas, cx, cy, pxW, pxH, zOrder)
     local tipLen = math.max(4.5, dim * 0.30)
 
     -- Top arrow pointing RIGHT (→)
-    AddBorderFast(outer, canvas, cx - dim * 0.04, cy - offY, barLen, thick, REPLACE_ICON_COL, zOrder)
-    AddMiniChevronAt(outer, canvas, cx + barLen * 0.42, cy - offY, tipLen, thick, 0.0, REPLACE_ICON_COL, zOrder)
+    local b1 = AddBorderFast(outer, canvas, cx - dim * 0.04, cy - offY, barLen, thick, REPLACE_ICON_COL, zOrder)
+    if outWidgets and b1 then outWidgets[#outWidgets + 1] = b1 end
+    AddMiniChevronAt(outer, canvas, cx + barLen * 0.42, cy - offY, tipLen, thick, 0.0, REPLACE_ICON_COL, zOrder, outWidgets)
     -- Bottom arrow pointing LEFT (←)
-    AddBorderFast(outer, canvas, cx + dim * 0.04, cy + offY, barLen, thick, REPLACE_ICON_COL, zOrder)
-    AddMiniChevronAt(outer, canvas, cx - barLen * 0.42, cy + offY, tipLen, thick, 180.0, REPLACE_ICON_COL, zOrder)
+    local b2 = AddBorderFast(outer, canvas, cx + dim * 0.04, cy + offY, barLen, thick, REPLACE_ICON_COL, zOrder)
+    if outWidgets and b2 then outWidgets[#outWidgets + 1] = b2 end
+    AddMiniChevronAt(outer, canvas, cx - barLen * 0.42, cy + offY, tipLen, thick, 180.0, REPLACE_ICON_COL, zOrder, outWidgets)
 end
 
-local function RenderBorderOutline(outer, canvas, cx, cy, w, h, thickness, col, zOrder)
+local function RenderBorderOutline(outer, canvas, cx, cy, w, h, thickness, col, zOrder, outWidgets)
     local t = thickness or 2.0
     local halfW = w * 0.5
     local halfH = h * 0.5
-    AddBorderFast(outer, canvas, cx, cy - halfH, w, t, col, zOrder)
-    AddBorderFast(outer, canvas, cx, cy + halfH, w, t, col, zOrder)
-    AddBorderFast(outer, canvas, cx - halfW, cy, t, h, col, zOrder)
-    AddBorderFast(outer, canvas, cx + halfW, cy, t, h, col, zOrder)
+    local b1 = AddBorderFast(outer, canvas, cx, cy - halfH, w, t, col, zOrder)
+    local b2 = AddBorderFast(outer, canvas, cx, cy + halfH, w, t, col, zOrder)
+    local b3 = AddBorderFast(outer, canvas, cx - halfW, cy, t, h, col, zOrder)
+    local b4 = AddBorderFast(outer, canvas, cx + halfW, cy, t, h, col, zOrder)
+    if outWidgets then
+        if b1 then outWidgets[#outWidgets + 1] = b1 end
+        if b2 then outWidgets[#outWidgets + 1] = b2 end
+        if b3 then outWidgets[#outWidgets + 1] = b3 end
+        if b4 then outWidgets[#outWidgets + 1] = b4 end
+    end
 end
 
 local function CountTableKeys(t)
@@ -3526,15 +3548,16 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
                 local rad = math.rad(PendingRotationDeg)
                 local cosA, sinA = math.cos(rad), math.sin(rad)
                 local clipSnap = Clipboard
-                local skipBeltOutline = (#clipSnap > 40)
+                local skipBeltOutline = (#clipSnap > 30)
                 local pIdx = 1
                 local totalP = #clipSnap
+                local pTicks = 0
 
                 local function pumpGhostPreview()
                     if myPreviewGen ~= Perf.GhostPreviewGen or GhostPreviewSig ~= sig or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.GhostPreviewCanvas) then
                         return
                     end
-                    local budgetEnd = os.clock() + 0.0030
+                    local budgetEnd = os.clock() + 0.0028
                     local built = 0
                     while pIdx <= totalP and (built < 12 or os.clock() < budgetEnd) and built < 50 do
                         local item = clipSnap[pIdx]
@@ -3549,10 +3572,7 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
                         local offBx = rdx * BASE_PX_PER_CM
                         local offBy = rdy * BASE_PX_PER_CM
                         local itemCat = item.cat or "Other"
-                        CreateMachineVisualWidget(MapUI.Window, pc, outer, MapUI.GhostPreviewCanvas, offBx, offBy, pxW, pxH, fYaw, itemCat, item.sprite, true, true, 55, false)
-                        if not skipBeltOutline then
-                            RenderBorderOutline(outer, MapUI.GhostPreviewCanvas, offBx, offBy, pxW, pxH, 2.5, COLORS.GhostBorderOk, 56)
-                        end
+                        CreateMachineVisualWidget(MapUI.Window, pc, outer, MapUI.GhostPreviewCanvas, offBx, offBy, pxW, pxH, fYaw, itemCat, item.sprite, true, true, 55, false, nil, skipBeltOutline)
                         local clsLow = (item.actorClsPath or ""):lower()
                         if clsLow:find("splitter", 1, true) or clsLow:find("balancer", 1, true) then
                             AddSplitterOrBalancerChevrons(outer, MapUI.GhostPreviewCanvas, offBx, offBy, pxW, pxH, fYaw, clsLow, 57)
@@ -3563,8 +3583,7 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
                                 local rpdy = item.pairDx * sinA + item.pairDy * cosA
                                 local pBx = offBx + rpdx * BASE_PX_PER_CM
                                 local pBy = offBy + rpdy * BASE_PX_PER_CM
-                                CreateMachineVisualWidget(MapUI.Window, pc, outer, MapUI.GhostPreviewCanvas, pBx, pBy, pxW, pxH, fYaw, itemCat, item.sprite, true, true, 55, false)
-                                RenderBorderOutline(outer, MapUI.GhostPreviewCanvas, pBx, pBy, pxW, pxH, 2.5, COLORS.GhostBorderOk, 56)
+                                CreateMachineVisualWidget(MapUI.Window, pc, outer, MapUI.GhostPreviewCanvas, pBx, pBy, pxW, pxH, fYaw, itemCat, item.sprite, true, true, 55, false, nil, skipBeltOutline)
                                 AddMiniChevronAt(outer, MapUI.GhostPreviewCanvas, pBx, pBy, math.min(pxW, pxH) * 0.30, 2.2, fYaw, COLORS.GhostBorderOk, 57)
                                 RenderDashedLine(outer, MapUI.GhostPreviewCanvas, offBx, offBy, pBx, pBy, COLORS.GhostBorderOk, 2.6, 10.0, 6.0, 58)
                                 local linkAng = math.deg(math.atan(pBy - offBy, pBx - offBx))
@@ -3572,10 +3591,12 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
                             end
                         end
                     end
-                    if Core.IsValidObj(MapUI.GhostPreviewInvBox) and MapUI.GhostPreviewInvBox.InvalidateLayoutAndVolatility then
+                    pTicks = pTicks + 1
+                    local isDone = (pIdx > totalP)
+                    if (isDone or (pTicks % 8) == 0) and Core.IsValidObj(MapUI.GhostPreviewInvBox) and MapUI.GhostPreviewInvBox.InvalidateLayoutAndVolatility then
                         pcall(function() MapUI.GhostPreviewInvBox:InvalidateLayoutAndVolatility() end)
                     end
-                    if pIdx <= totalP then
+                    if not isDone then
                         ExecuteInGameThreadAfterFrames(1, pumpGhostPreview)
                     end
                 end
@@ -3725,51 +3746,43 @@ end
 
 local function DrawSingleGhostOnSelectionCanvas(outer, pc, gp, compactGhosts, replaceFillCol, replaceBdrCol)
     local canvas = MapUI.SelectionCanvas
-    local nBefore = (canvas.GetChildrenCount and canvas:GetChildrenCount()) or 0
+    local wList = gp.ghostId and {} or nil
     local gbx, gby = WorldToBaseCanvas(gp.x, gp.y)
     local rx, ry = GetRotatedCellDims(gp.cellsX or 1, gp.cellsY or 1, gp.yaw or 0)
     local pxW = math.max(8.0, rx * BASE_CELL_PX)
     local pxH = math.max(8.0, ry * BASE_CELL_PX)
     local gpCat = gp.cat or "Other"
     local sprite = gp.actorClsPath and RequestMachineSprite(gp.actorClsPath, nil, gpCat, gp.buildable) or gp.sprite
-    CreateMachineVisualWidget(MapUI.Window, pc, outer, canvas, gbx, gby, pxW, pxH, gp.yaw or 0, gpCat, sprite, true, true, 6, false)
+    CreateMachineVisualWidget(MapUI.Window, pc, outer, canvas, gbx, gby, pxW, pxH, gp.yaw or 0, gpCat, sprite, true, true, 6, false, wList, compactGhosts and not gp.isReplace)
     if gp.isReplace then
-        AddBorderFast(outer, canvas, gbx, gby, pxW, pxH, replaceFillCol, 7)
+        local rb = AddBorderFast(outer, canvas, gbx, gby, pxW, pxH, replaceFillCol, 7)
+        if wList and rb then wList[#wList + 1] = rb end
+        RenderBorderOutline(outer, canvas, gbx, gby, pxW, pxH, 2.5, replaceBdrCol, 8, wList)
+        DrawReplaceIcon(outer, canvas, gbx, gby, pxW, pxH, 11, wList)
     end
     local bdrCol = gp.isReplace and replaceBdrCol or COLORS.GhostBorderOk
-    if not (compactGhosts and gpCat == "Conveyor" and not gp.isReplace) then
-        RenderBorderOutline(outer, canvas, gbx, gby, pxW, pxH, gp.isReplace and 2.5 or 2.0, bdrCol, 8)
-    end
-    if gp.isReplace then
-        DrawReplaceIcon(outer, canvas, gbx, gby, pxW, pxH, 11)
-    end
     local clsLow = (gp.actorClsPath or ""):lower()
     if clsLow:find("splitter", 1, true) or clsLow:find("balancer", 1, true) then
-        AddSplitterOrBalancerChevrons(outer, canvas, gbx, gby, pxW, pxH, gp.yaw or 0, clsLow, 9)
+        AddSplitterOrBalancerChevrons(outer, canvas, gbx, gby, pxW, pxH, gp.yaw or 0, clsLow, 9, wList)
     elseif clsLow:find("underground", 1, true) then
-        AddMiniChevronAt(outer, canvas, gbx, gby, math.min(pxW, pxH) * 0.30, 2.2, gp.yaw or 0, bdrCol, 9)
+        AddMiniChevronAt(outer, canvas, gbx, gby, math.min(pxW, pxH) * 0.30, 2.2, gp.yaw or 0, bdrCol, 9, wList)
         if gp.pairX and gp.pairY then
             local pbx, pby = WorldToBaseCanvas(gp.pairX, gp.pairY)
-            CreateMachineVisualWidget(MapUI.Window, pc, outer, canvas, pbx, pby, pxW, pxH, gp.yaw or 0, gpCat, sprite, true, true, 6, false)
+            CreateMachineVisualWidget(MapUI.Window, pc, outer, canvas, pbx, pby, pxW, pxH, gp.yaw or 0, gpCat, sprite, true, true, 6, false, wList, compactGhosts and not gp.isReplace)
             if gp.isReplace then
-                AddBorderFast(outer, canvas, pbx, pby, pxW, pxH, replaceFillCol, 7)
-                DrawReplaceIcon(outer, canvas, pbx, pby, pxW, pxH, 11)
+                local prb = AddBorderFast(outer, canvas, pbx, pby, pxW, pxH, replaceFillCol, 7)
+                if wList and prb then wList[#wList + 1] = prb end
+                RenderBorderOutline(outer, canvas, pbx, pby, pxW, pxH, 2.5, replaceBdrCol, 8, wList)
+                DrawReplaceIcon(outer, canvas, pbx, pby, pxW, pxH, 11, wList)
             end
-            RenderBorderOutline(outer, canvas, pbx, pby, pxW, pxH, gp.isReplace and 2.5 or 2.0, bdrCol, 8)
-            AddMiniChevronAt(outer, canvas, pbx, pby, math.min(pxW, pxH) * 0.30, 2.2, gp.yaw or 0, bdrCol, 9)
-            RenderDashedLine(outer, canvas, gbx, gby, pbx, pby, bdrCol, 2.6, 10.0, 6.0, 9)
+            AddMiniChevronAt(outer, canvas, pbx, pby, math.min(pxW, pxH) * 0.30, 2.2, gp.yaw or 0, bdrCol, 9, wList)
+            RenderDashedLine(outer, canvas, gbx, gby, pbx, pby, bdrCol, 2.6, 10.0, 6.0, 9, wList)
             local linkAng = math.deg(math.atan(pby - gby, pbx - gbx))
-            AddMiniChevronAt(outer, canvas, (gbx + pbx) * 0.5, (gby + pby) * 0.5, 10.0, 2.4, linkAng, bdrCol, 10)
+            AddMiniChevronAt(outer, canvas, (gbx + pbx) * 0.5, (gby + pby) * 0.5, 10.0, 2.4, linkAng, bdrCol, 10, wList)
         end
     end
-    if gp.ghostId and canvas.GetChildrenCount and canvas.GetChildAt then
+    if gp.ghostId and wList then
         Perf.GhostWidgetsById = Perf.GhostWidgetsById or {}
-        local wList = {}
-        local nAfter = canvas:GetChildrenCount()
-        for ci = nBefore, nAfter - 1 do
-            local ch = canvas:GetChildAt(ci)
-            if Core.IsValidObj(ch) then wList[#wList + 1] = ch end
-        end
         Perf.GhostWidgetsById[gp.ghostId] = wList
     end
 end
@@ -3853,9 +3866,10 @@ function Perf.AddDeleteWidgets(newDeletes)
     local myFullGen = Perf.SelRenderGen or 0
     local dIdx = 1
     local totalD = #newDeletes
+    local dTicks = 0
     local function pumpAddDel()
         if (Perf.SelRenderGen or 0) ~= myFullGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then return end
-        local budgetEnd = os.clock() + 0.0030
+        local budgetEnd = os.clock() + 0.0028
         local ops = 0
         while dIdx <= totalD and (ops < 12 or os.clock() < budgetEnd) and ops < 60 do
             local dm = newDeletes[dIdx]
@@ -3865,34 +3879,45 @@ function Perf.AddDeleteWidgets(newDeletes)
                 Perf.DrawSingleDeleteMark(outer, dm)
             end
         end
-        Perf.InvalidateSelectionCache()
-        if dIdx <= totalD then
+        dTicks = dTicks + 1
+        local isDone = (dIdx > totalD)
+        if isDone or (dTicks % 8) == 0 then
+            Perf.InvalidateSelectionCache()
+        end
+        if not isDone then
             ExecuteInGameThreadAfterFrames(1, pumpAddDel)
         end
     end
     pumpAddDel()
 end
 
-local function AppendGhostsToSelectionCanvas(newGhosts)
-    if not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) or not newGhosts or #newGhosts == 0 then return end
+local function AppendGhostsToSelectionCanvas(newGhosts, onDone)
+    if not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) or not newGhosts or #newGhosts == 0 then
+        if type(onDone) == "function" then onDone() end
+        return
+    end
     local floor = CurrentFloors[SelectedFloorIdx]
-    if not floor then return end
+    if not floor then
+        if type(onDone) == "function" then onDone() end
+        return
+    end
     local outer = Core.GetWidgetOuter(MapUI.Window)
     local pc = MapUI.PC
     local myFullGen = Perf.SelRenderGen or 0
     local replaceFillCol = { R = 0.12, G = 0.48, B = 0.98, A = 0.44 }
     local replaceBdrCol  = { R = 0.28, G = 0.76, B = 1.00, A = 0.98 }
-    local compactGhosts = (#PendingGhosts > 40)
+    local compactGhosts = (#PendingGhosts > 30 or #newGhosts > 30)
     local gIdx = 1
     local totalG = #newGhosts
+    local gTicks = 0
 
     local function pumpAppend()
         if (Perf.SelRenderGen or 0) ~= myFullGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then
             return
         end
-        local budgetEnd = os.clock() + 0.0030
+        local budgetEnd = os.clock() + 0.0028
         local ops = 0
-        while gIdx <= totalG and (ops < 10 or os.clock() < budgetEnd) and ops < 50 do
+        while gIdx <= totalG and (ops < 12 or os.clock() < budgetEnd) and ops < 60 do
             local gp = newGhosts[gIdx]
             gIdx = gIdx + 1
             if math.abs((gp.z or floor.z) - floor.z) <= 250.0 then
@@ -3900,9 +3925,15 @@ local function AppendGhostsToSelectionCanvas(newGhosts)
                 DrawSingleGhostOnSelectionCanvas(outer, pc, gp, compactGhosts, replaceFillCol, replaceBdrCol)
             end
         end
-        Perf.InvalidateSelectionCache()
-        if gIdx <= totalG then
+        gTicks = gTicks + 1
+        local isDone = (gIdx > totalG)
+        if isDone or (gTicks % 8) == 0 then
+            Perf.InvalidateSelectionCache()
+        end
+        if not isDone then
             ExecuteInGameThreadAfterFrames(1, pumpAppend)
+        elseif type(onDone) == "function" then
+            onDone()
         end
     end
     pumpAppend()
@@ -3949,6 +3980,7 @@ local function RefreshSelectionLayer(selectionOnly)
         -- 5x fewer UMG widgets and uniform visual style regardless of selection count).
         local selHighlightCol = { R = COLORS.Selected.R, G = COLORS.Selected.G, B = COLORS.Selected.B, A = 0.46 }
         local sIdx = 1
+        local sTicks = 0
         local function addTrackedSelBorder(bx, by, w, h, col, z)
             local b = AddBorderFast(outer, MapUI.SelectionCanvas, bx, by, w, h, col, z)
             if b then Perf.SelHighlightWidgets[#Perf.SelHighlightWidgets + 1] = b end
@@ -3957,7 +3989,7 @@ local function RefreshSelectionLayer(selectionOnly)
             if mySelOnlyGen ~= Perf.SelOnlyGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then
                 return
             end
-            local budgetEnd = os.clock() + 0.0030
+            local budgetEnd = os.clock() + 0.0028
             local ops = 0
             while sIdx <= #selList and (ops < 20 or os.clock() < budgetEnd) and ops < 120 do
                 local rm = selList[sIdx]
@@ -3973,8 +4005,12 @@ local function RefreshSelectionLayer(selectionOnly)
                     addTrackedSelBorder(pbx, pby, pxW, pxH, selHighlightCol, 12)
                 end
             end
-            Perf.InvalidateSelectionCache()
-            if sIdx <= #selList then
+            sTicks = sTicks + 1
+            local isDone = (sIdx > #selList)
+            if isDone or (sTicks % 8) == 0 then
+                Perf.InvalidateSelectionCache()
+            end
+            if not isDone then
                 ExecuteInGameThreadAfterFrames(1, pumpSelOnly)
             end
         end
@@ -4013,30 +4049,15 @@ local function RefreshSelectionLayer(selectionOnly)
     local delXCol    = { R = 1.00, G = 0.16, B = 0.16, A = 1.00 }
     local replaceFillCol = { R = 0.12, G = 0.48, B = 0.98, A = 0.44 }
     local replaceBdrCol  = { R = 0.28, G = 0.76, B = 1.00, A = 0.98 }
-    local compactGhosts = (#ghostList > 40)
-
-    local function drawDeleteMark(bx, by, pxW, pxH)
-        AddBorderFast(outer, MapUI.SelectionCanvas, bx, by, pxW, pxH, delFillCol, 3)
-        RenderBorderOutline(outer, MapUI.SelectionCanvas, bx, by, pxW, pxH, 2.5, delBdrCol, 4)
-        local xLen = math.max(12.0, math.min(pxW, pxH) * 0.72)
-        local xThick = math.max(2.6, math.min(5.0, xLen * 0.13))
-        for _, ang in ipairs({ 45.0, -45.0 }) do
-            local bar = AddBorderFast(outer, MapUI.SelectionCanvas, bx, by, xLen, xThick, delXCol, 5)
-            if bar then
-                pcall(function()
-                    bar:SetRenderTransformPivot(ALIGN_CENTER)
-                    if bar.SetRenderTransformAngle then bar:SetRenderTransformAngle(ang) end
-                end)
-            end
-        end
-    end
+    local compactGhosts = (#ghostList > 30)
 
     local dIdx, gIdx = 1, 1
+    local selTicks = 0
     local function pumpSelectionLayer()
         if mySelGen ~= Perf.SelRenderGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then
             return
         end
-        local budgetEnd = os.clock() + 0.0030
+        local budgetEnd = os.clock() + 0.0028
         local ops = 0
 
         while dIdx <= #delList and (ops < 10 or os.clock() < budgetEnd) and ops < 60 do
@@ -4046,15 +4067,19 @@ local function RefreshSelectionLayer(selectionOnly)
             Perf.DrawSingleDeleteMark(outer, dm)
         end
 
-        while dIdx > #delList and gIdx <= #ghostList and (ops < 10 or os.clock() < budgetEnd) and ops < 50 do
+        while dIdx > #delList and gIdx <= #ghostList and (ops < 12 or os.clock() < budgetEnd) and ops < 60 do
             local gp = ghostList[gIdx]
             gIdx = gIdx + 1
             ops = ops + 1
             DrawSingleGhostOnSelectionCanvas(outer, pc, gp, compactGhosts, replaceFillCol, replaceBdrCol)
         end
 
-        Perf.InvalidateSelectionCache()
-        if dIdx <= #delList or gIdx <= #ghostList then
+        selTicks = selTicks + 1
+        local isDone = (dIdx > #delList and gIdx > #ghostList)
+        if isDone or (selTicks % 8) == 0 then
+            Perf.InvalidateSelectionCache()
+        end
+        if not isDone then
             ExecuteInGameThreadAfterFrames(1, pumpSelectionLayer)
         end
     end
@@ -4325,13 +4350,20 @@ RefreshStationMapCanvas = function(machinesOnly)
             end
         end
 
+        local deferredFloorRects = {}
+        local fRectIdx = 1
         if floorGeom then
-            for i = 1, #floorGeom.floorRects do
-                local fr = floorGeom.floorRects[i]
+            local frList = floorGeom.floorRects
+            local syncLimit = math.min(#frList, 40)
+            for i = 1, syncLimit do
+                local fr = frList[i]
                 local mx, my = WorldToBaseCanvas(fr.cx, fr.cy)
                 local mw = math.max(6.0, fr.w * BASE_PX_PER_CM) + 0.6
                 local mh = math.max(6.0, fr.h * BASE_PX_PER_CM) + 0.6
                 AddBorderFast(outer, MapUI.MapCanvas, mx, my, mw, mh, COLORS.ModuleFill, 2)
+            end
+            for i = syncLimit + 1, #frList do
+                deferredFloorRects[#deferredFloorRects + 1] = frList[i]
             end
             for i = 1, #floorGeom.openPads do
                 local pad = floorGeom.openPads[i]
@@ -4378,6 +4410,16 @@ RefreshStationMapCanvas = function(machinesOnly)
                 return
             end
             local budgetEnd = os.clock() + 0.0025
+            local fCount = 0
+            while fRectIdx <= #deferredFloorRects and (fCount < 16 or os.clock() < budgetEnd) and fCount < 60 do
+                local fr = deferredFloorRects[fRectIdx]
+                local mx, my = WorldToBaseCanvas(fr.cx, fr.cy)
+                local mw = math.max(6.0, fr.w * BASE_PX_PER_CM) + 0.6
+                local mh = math.max(6.0, fr.h * BASE_PX_PER_CM) + 0.6
+                AddBorderFast(outer, MapUI.MapCanvas, mx, my, mw, mh, COLORS.ModuleFill, 2)
+                fRectIdx = fRectIdx + 1
+                fCount = fCount + 1
+            end
             local addedGrid = false
             local gCount = 0
             while gIdx <= #deferredGridLines and (gCount < 6 or os.clock() < budgetEnd) and gCount < 20 do
@@ -4409,10 +4451,13 @@ RefreshStationMapCanvas = function(machinesOnly)
                 wQueueIdx = wQueueIdx + 1
                 wCount = wCount + 1
             end
-            if gIdx <= #deferredGridLines or wQueueIdx <= #visibleWallQueue then
-                ExecuteInGameThreadAfterFrames(2, pumpStaticBatch)
+            if fRectIdx <= #deferredFloorRects or gIdx <= #deferredGridLines or wQueueIdx <= #visibleWallQueue then
+                ExecuteInGameThreadAfterFrames(1, pumpStaticBatch)
             else
                 staticPumpRunning = false
+                if fCount > 0 and Core.IsValidObj(MapUI.MapInvBox) and MapUI.MapInvBox.InvalidateLayoutAndVolatility then
+                    pcall(function() MapUI.MapInvBox:InvalidateLayoutAndVolatility() end)
+                end
             end
         end
 
@@ -4425,7 +4470,7 @@ RefreshStationMapCanvas = function(machinesOnly)
                     table.insert(visibleWallQueue, dw)
                 end
             end
-            if not staticPumpRunning and (gIdx <= #deferredGridLines or wQueueIdx <= #visibleWallQueue) then
+            if not staticPumpRunning and (fRectIdx <= #deferredFloorRects or gIdx <= #deferredGridLines or wQueueIdx <= #visibleWallQueue) then
                 staticPumpRunning = true
                 ExecuteInGameThreadAfterFrames(1, pumpStaticBatch)
             end
@@ -6465,139 +6510,195 @@ local function HandleMapLeftClick(mx, my, isShift)
             if not testGrid(stagedGrid, false) then return false, nil end
             return true, toReplace
         end
-        -- Pre-filter floor walls to only those near the clipboard's bounding box for fast O(1) paste validation
+        -- Pre-filter floor platforms & walls to ONLY those near the clipboard's bounding box for fast O(1) paste validation
         local pasteFloor = floor
-        if floor.walls and #floor.walls > 16 then
-            local cMinX, cMaxX, cMinY, cMaxY = math.huge, -math.huge, math.huge, -math.huge
-            for _, item in ipairs(Clipboard) do
-                local rdx = item.dx * cosA - item.dy * sinA
-                local rdy = item.dx * sinA + item.dy * cosA
-                local px, py = anchorSx + rdx, anchorSy + rdy
-                if px < cMinX then cMinX = px end
-                if px > cMaxX then cMaxX = px end
-                if py < cMinY then cMinY = py end
-                if py > cMaxY then cMaxY = py end
-                if item.pairDx and item.pairDy then
-                    local ppx = px + (item.pairDx * cosA - item.pairDy * sinA)
-                    local ppy = py + (item.pairDx * sinA + item.pairDy * cosA)
-                    if ppx < cMinX then cMinX = ppx end
-                    if ppx > cMaxX then cMaxX = ppx end
-                    if ppy < cMinY then cMinY = ppy end
-                    if ppy > cMaxY then cMaxY = ppy end
+        local cMinX, cMaxX, cMinY, cMaxY = math.huge, -math.huge, math.huge, -math.huge
+        for _, item in ipairs(Clipboard) do
+            local rdx = item.dx * cosA - item.dy * sinA
+            local rdy = item.dx * sinA + item.dy * cosA
+            local px, py = anchorSx + rdx, anchorSy + rdy
+            if px < cMinX then cMinX = px end
+            if px > cMaxX then cMaxX = px end
+            if py < cMinY then cMinY = py end
+            if py > cMaxY then cMaxY = py end
+            if item.pairDx and item.pairDy then
+                local ppx = px + (item.pairDx * cosA - item.pairDy * sinA)
+                local ppy = py + (item.pairDx * sinA + item.pairDy * cosA)
+                if ppx < cMinX then cMinX = ppx end
+                if ppx > cMaxX then cMaxX = ppx end
+                if ppy < cMinY then cMinY = ppy end
+                if ppy > cMaxY then cMaxY = ppy end
+            end
+        end
+        local pad = 500.0
+        local subPlats = floor.platforms
+        if floor.platforms and #floor.platforms > 8 then
+            subPlats = {}
+            for _, pe in ipairs(floor.platforms) do
+                local b = pe.bounds
+                if (b.cx + b.ex) >= (cMinX - pad) and (b.cx - b.ex) <= (cMaxX + pad)
+                    and (b.cy + b.ey) >= (cMinY - pad) and (b.cy - b.ey) <= (cMaxY + pad)
+                then
+                    subPlats[#subPlats + 1] = pe
                 end
             end
-            local pad = 500.0
-            local subWalls = {}
+        end
+        local subWalls = floor.walls
+        if floor.walls and #floor.walls > 16 then
+            subWalls = {}
             for _, w in ipairs(floor.walls) do
                 if w.maxX >= (cMinX - pad) and w.minX <= (cMaxX + pad) and w.maxY >= (cMinY - pad) and w.minY <= (cMaxY + pad) then
                     subWalls[#subWalls + 1] = w
                 end
             end
-            pasteFloor = { platforms = floor.platforms, walls = subWalls, z = floor.z }
         end
+        pasteFloor = { platforms = subPlats, walls = subWalls, z = floor.z }
 
-        for _, item in ipairs(Clipboard) do
-            if Core.IsValidObj(item.buildable) then
-                local rdx = item.dx * cosA - item.dy * sinA
-                local rdy = item.dx * sinA + item.dy * cosA
-                local finalYaw = (item.yaw or 0.0) + PendingRotationDeg
-                local sx, sy = SnapWorldToMachineGrid(anchorSx + rdx, anchorSy + rdy, item.cellsX or 1, item.cellsY or 1, finalYaw)
-                local pX, pY = nil, nil
-                if item.pairDx and item.pairDy then
-                    local rpdx = item.pairDx * cosA - item.pairDy * sinA
-                    local rpdy = item.pairDx * sinA + item.pairDy * cosA
-                    pX, pY = SnapWorldToMachineGrid(sx + rpdx, sy + rpdy, item.cellsX or 1, item.cellsY or 1, finalYaw)
-                end
-                local inBounds = IsPointOverAnyFloorModule(sx, sy, pasteFloor)
-                    and not IsFootprintBlockedByWall(sx, sy, item.cellsX or 1, item.cellsY or 1, finalYaw, pasteFloor)
-                if inBounds and pX and pY then
-                    inBounds = IsPointOverAnyFloorModule(pX, pY, pasteFloor)
-                        and not IsFootprintBlockedByWall(pX, pY, item.cellsX or 1, item.cellsY or 1, finalYaw, pasteFloor)
-                end
-                if inBounds then
-                    local allowed, isReplace, replaceTargets = EvaluatePasteGhostOverlap(item, sx, sy, pX, pY, finalYaw, pasteFloor)
-                    if allowed then
-                        local ghostOk, ghostsToReplace = checkGhostOverlap(item, sx, sy, pX, pY, finalYaw)
-                        if ghostOk then
-                            if ghostsToReplace and #ghostsToReplace > 0 then
-                                for _, rg in ipairs(ghostsToReplace) do
-                                    if rg.ghostId and not replacedGhostIds[rg.ghostId] then
-                                        replacedGhostIds[rg.ghostId] = true
-                                        replacedGhostCount = replacedGhostCount + 1
-                                    end
+        local clipSnap = {}
+        for i = 1, #Clipboard do clipSnap[i] = Clipboard[i] end
+        local pasteRot = PendingRotationDeg
+        local pasteFloorIdx = SelectedFloorIdx
+        local pasteFloorZ = floor.z
+        Perf.PasteGen = (Perf.PasteGen or 0) + 1
+        local myPasteGen = Perf.PasteGen
+        local cIdx = 1
+        local totalC = #clipSnap
+
+        local function validateOnePasteItem(item)
+            if not Core.IsValidObj(item.buildable) then return end
+            local rdx = item.dx * cosA - item.dy * sinA
+            local rdy = item.dx * sinA + item.dy * cosA
+            local finalYaw = (item.yaw or 0.0) + pasteRot
+            local sx, sy = SnapWorldToMachineGrid(anchorSx + rdx, anchorSy + rdy, item.cellsX or 1, item.cellsY or 1, finalYaw)
+            local pX, pY = nil, nil
+            if item.pairDx and item.pairDy then
+                local rpdx = item.pairDx * cosA - item.pairDy * sinA
+                local rpdy = item.pairDx * sinA + item.pairDy * cosA
+                pX, pY = SnapWorldToMachineGrid(sx + rpdx, sy + rpdy, item.cellsX or 1, item.cellsY or 1, finalYaw)
+            end
+            local inBounds = IsPointOverAnyFloorModule(sx, sy, pasteFloor)
+                and not IsFootprintBlockedByWall(sx, sy, item.cellsX or 1, item.cellsY or 1, finalYaw, pasteFloor)
+            if inBounds and pX and pY then
+                inBounds = IsPointOverAnyFloorModule(pX, pY, pasteFloor)
+                    and not IsFootprintBlockedByWall(pX, pY, item.cellsX or 1, item.cellsY or 1, finalYaw, pasteFloor)
+            end
+            if inBounds then
+                local allowed, isReplace, replaceTargets = EvaluatePasteGhostOverlap(item, sx, sy, pX, pY, finalYaw, pasteFloor)
+                if allowed then
+                    local ghostOk, ghostsToReplace = checkGhostOverlap(item, sx, sy, pX, pY, finalYaw)
+                    if ghostOk then
+                        if ghostsToReplace and #ghostsToReplace > 0 then
+                            for _, rg in ipairs(ghostsToReplace) do
+                                if rg.ghostId and not replacedGhostIds[rg.ghostId] then
+                                    replacedGhostIds[rg.ghostId] = true
+                                    replacedGhostCount = replacedGhostCount + 1
                                 end
                             end
-                            NextGhostSeq = NextGhostSeq + 1
-                            local newGhost = {
-                                ghostId = "ghost:" .. tostring(NextGhostSeq),
-                                buildable = item.buildable,
-                                floorIdx = SelectedFloorIdx,
-                                x = sx, y = sy, z = floor.z,
-                                pairX = pX, pairY = pY,
-                                ugLength = item.ugLength,
-                                yaw = finalYaw,
-                                cat = item.cat or "Other",
-                                cellsX = item.cellsX or 1,
-                                cellsY = item.cellsY or 1,
-                                actorClsPath = item.actorClsPath,
-                                sprite = item.sprite,
-                                recipe = item.recipe,
-                                machineConfig = item.machineConfig,
-                                name = item.name,
-                                isReplace = isReplace,
-                                replaceTargets = replaceTargets,
-                            }
-                            staged[#staged + 1] = newGhost
-                            insertIntoGhostMap(stagedGrid, newGhost)
-                        else
-                            skippedBlocked = skippedBlocked + 1
                         end
+                        NextGhostSeq = NextGhostSeq + 1
+                        local newGhost = {
+                            ghostId = "ghost:" .. tostring(NextGhostSeq),
+                            buildable = item.buildable,
+                            floorIdx = pasteFloorIdx,
+                            x = sx, y = sy, z = pasteFloorZ,
+                            pairX = pX, pairY = pY,
+                            ugLength = item.ugLength,
+                            yaw = finalYaw,
+                            cat = item.cat or "Other",
+                            cellsX = item.cellsX or 1,
+                            cellsY = item.cellsY or 1,
+                            actorClsPath = item.actorClsPath,
+                            sprite = item.sprite,
+                            recipe = item.recipe,
+                            machineConfig = item.machineConfig,
+                            name = item.name,
+                            isReplace = isReplace,
+                            replaceTargets = replaceTargets,
+                        }
+                        staged[#staged + 1] = newGhost
+                        insertIntoGhostMap(stagedGrid, newGhost)
                     else
                         skippedBlocked = skippedBlocked + 1
                     end
                 else
                     skippedBlocked = skippedBlocked + 1
                 end
+            else
+                skippedBlocked = skippedBlocked + 1
             end
-        end
-        if #staged == 0 then
-            UpdateStatusBanner(skippedBlocked > 0 and "Cannot overwrite existing incompatible machines here" or "Paste inside a station module")
-            return
-        end
-        -- Allow freely staging pasted ghosts (matching Ship/Station Designer behavior;
-        -- Modification Cost + Build Validation gate Apply Changes).
-        -- Select the newly pasted ghost group so pressing X immediately undoes a misplaced paste.
-        -- Remove any ghost conveyor belts cleanly replaced by pasted splitters/balancers
-        if replacedGhostCount > 0 then
-            local kept = {}
-            for _, eg in ipairs(PendingGhosts) do
-                if not (eg.ghostId and replacedGhostIds[eg.ghostId]) then
-                    kept[#kept + 1] = eg
-                end
-            end
-            PendingGhosts = kept
         end
 
-        SelectedMachines = {}
-        SelectedGhosts = {}
-        for _, g in ipairs(staged) do
-            table.insert(PendingGhosts, g)
-            if g.ghostId then
-                SelectedGhosts[g.ghostId] = g
+        local function commitStagedPaste()
+            if not IsMapOpen() or SelectedFloorIdx ~= pasteFloorIdx then return end
+            if #staged == 0 then
+                UpdateStatusBanner(skippedBlocked > 0 and "Cannot overwrite existing incompatible machines here" or "Paste inside a station module")
+                return
+            end
+            if replacedGhostCount > 0 then
+                local kept = {}
+                for _, eg in ipairs(PendingGhosts) do
+                    if not (eg.ghostId and replacedGhostIds[eg.ghostId]) then
+                        kept[#kept + 1] = eg
+                    end
+                end
+                PendingGhosts = kept
+                Perf.GhostGridDirty = true
+            end
+
+            SelectedMachines = {}
+            SelectedGhosts = {}
+            for _, g in ipairs(staged) do
+                PendingGhosts[#PendingGhosts + 1] = g
+                if g.ghostId then
+                    SelectedGhosts[g.ghostId] = g
+                end
+                if replacedGhostCount == 0 and not Perf.GhostGridDirty then
+                    insertIntoGhostMap(Perf.GhostGrid, g)
+                end
+            end
+            if replacedGhostCount == 0 and not Perf.GhostGridDirty then
+                Perf.GhostGridCount = #PendingGhosts
+                Perf.GhostGridFirst = PendingGhosts[1]
+                Perf.GhostGridLast = PendingGhosts[#PendingGhosts]
+            end
+            if replacedGhostCount > 0 then
+                Perf.RemoveGhostWidgets(replacedGhostIds)
+            end
+            AppendGhostsToSelectionCanvas(staged, function()
+                if IsMapOpen() and SelectedFloorIdx == pasteFloorIdx then
+                    RefreshSelectionLayer(true)
+                end
+            end)
+            ExecuteInGameThreadAfterFrames(1, function()
+                if IsMapOpen() then UpdateActionBar() end
+            end)
+            if skippedBlocked > 0 then
+                UpdateStatusBanner(string.format("Pasted %d machine(s) (%d skipped - blocked)", #staged, skippedBlocked))
             end
         end
-        Perf.GhostGridDirty = true
-        -- Surgically remove ONLY the replaced ghost conveyor belt widgets and append ONLY newly pasted ghosts!
-        if replacedGhostCount > 0 then
-            Perf.RemoveGhostWidgets(replacedGhostIds)
-        end
-        AppendGhostsToSelectionCanvas(staged)
-        RefreshSelectionLayer(true)
-        ExecuteInGameThreadAfterFrames(1, function()
-            if IsMapOpen() then UpdateActionBar() end
-        end)
-        if skippedBlocked > 0 then
-            UpdateStatusBanner(string.format("Pasted %d machine(s) (%d skipped - blocked)", #staged, skippedBlocked))
+
+        if totalC <= 50 then
+            for i = 1, totalC do
+                validateOnePasteItem(clipSnap[i])
+            end
+            commitStagedPaste()
+        else
+            local function pumpPasteValidate()
+                if not IsMapOpen() or SelectedFloorIdx ~= pasteFloorIdx then return end
+                local budgetEnd = os.clock() + 0.0028
+                local ops = 0
+                while cIdx <= totalC and (ops < 25 or os.clock() < budgetEnd) and ops < 120 do
+                    validateOnePasteItem(clipSnap[cIdx])
+                    cIdx = cIdx + 1
+                    ops = ops + 1
+                end
+                if cIdx <= totalC then
+                    ExecuteInGameThreadAfterFrames(1, pumpPasteValidate)
+                else
+                    commitStagedPaste()
+                end
+            end
+            pumpPasteValidate()
         end
         return
     end
@@ -8312,10 +8413,32 @@ local function OpenStationMap()
     local floors, curIdx, _, gox, goy, xform, isAsyncBuild = StationData.BuildStationFloorMapAsync(station, walkFrame, px, py, pz, function()
         if not IsMapOpen() or not Core.IsValidObj(CurrentStation) then return end
         if openStationAddr and CurrentStation:GetAddress() ~= openStationAddr then return end
-        Core.Log(string.format("[StationMap] Async station scan finished in %.0fms; populating floor %d",
-            (os.clock() - t0) * 1000.0, SelectedFloorIdx))
-        RefreshStationMapCanvas(false)
-        UpdateStatusBanner()
+        local curFl = CurrentFloors[SelectedFloorIdx]
+        local function finishPopulate()
+            if not IsMapOpen() or not Core.IsValidObj(CurrentStation) then return end
+            if openStationAddr and CurrentStation:GetAddress() ~= openStationAddr then return end
+            Core.Log(string.format("[StationMap] Async station scan finished in %.0fms; populating floor %d",
+                (os.clock() - t0) * 1000.0, SelectedFloorIdx))
+            RefreshStationMapCanvas(false)
+            UpdateStatusBanner()
+        end
+        if curFl and Perf.RT and Perf.RT.BuildFloorGeometryAsync then
+            local wallCountNow = (curFl.walls and #curFl.walls) or 0
+            local platCountNow = (curFl.platforms and #curFl.platforms) or 0
+            Perf.RT.BuildFloorGeometryAsync(curFl, function(geom)
+                if geom then
+                    geom.wallCount = wallCountNow
+                    geom.platCount = platCountNow
+                    curFl._geomCache = geom
+                end
+                finishPopulate()
+            end, function()
+                return (not IsMapOpen()) or (not Core.IsValidObj(CurrentStation))
+                    or (openStationAddr ~= nil and CurrentStation:GetAddress() ~= openStationAddr)
+            end)
+        else
+            finishPopulate()
+        end
     end)
     local t1 = os.clock()
     CurrentFrameXform = xform
