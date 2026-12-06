@@ -1743,7 +1743,15 @@ function StationData.BuildStationFloorMap(station, walkFrame, playerX, playerY, 
                 local scale = 1.0
                 if reader.maxAbs > 1000000.0 then
                     scale = 1.0 / 65536.0
-                    if (reader.maxAbs * scale) < 260.0 then
+                    -- Determine meters vs cm from collider Z height (independent of station width!)
+                    local maxDzRaw = 0.0
+                    for _, rb in ipairs(reader.rawBoxes) do
+                        local dzRaw = rb.z2 - rb.z1
+                        if dzRaw > maxDzRaw and dzRaw < 100000000.0 then maxDzRaw = dzRaw end
+                    end
+                    if maxDzRaw > 0.0 and (maxDzRaw * scale) < 30.0 then
+                        scale = scale * 100.0
+                    elseif maxDzRaw == 0.0 and (reader.maxAbs * scale) < 2000.0 then
                         scale = scale * 100.0
                     end
                 elseif reader.maxAbs > 100000.0 then
@@ -2352,7 +2360,17 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
             local scale = 1.0
             if ws.maxAbs > 1000000.0 then
                 scale = 1.0 / 65536.0
-                if (ws.maxAbs * scale) < 260.0 then scale = scale * 100.0 end
+                -- Determine meters vs cm from collider Z height (independent of station width!)
+                local maxDzRaw = 0.0
+                for _, rb in ipairs(ws.rawBoxes) do
+                    local dzRaw = rb.z2 - rb.z1
+                    if dzRaw > maxDzRaw and dzRaw < 100000000.0 then maxDzRaw = dzRaw end
+                end
+                if maxDzRaw > 0.0 and (maxDzRaw * scale) < 30.0 then
+                    scale = scale * 100.0
+                elseif maxDzRaw == 0.0 and (ws.maxAbs * scale) < 2000.0 then
+                    scale = scale * 100.0
+                end
             elseif ws.maxAbs > 100000.0 then
                 scale = 0.1
             elseif ws.maxAbs > 0.0 and ws.maxAbs < 260.0 then
