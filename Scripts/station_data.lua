@@ -291,7 +291,7 @@ local CachedStationWallsByKey = {} -- stationKey -> { count = n, walls = { ... }
 local CachedWallAnchors = {}       -- addr -> { obj, addr, clsPath }
 local CachedWallPropNames = {}     -- "clsPath:offset" -> propName
 local CachedWallPropCount = 0
-local MAX_WALL_CUSTOM_PROPS = 18000
+local MAX_WALL_CUSTOM_PROPS = 60000
 local StructColliderPropsState = nil -- nil = untested, true = supported, false = unsupported
 
 local DISALLOWED_WALL_ANCHOR_CLASSES = {
@@ -1743,15 +1743,21 @@ function StationData.BuildStationFloorMap(station, walkFrame, playerX, playerY, 
                 local scale = 1.0
                 if reader.maxAbs > 1000000.0 then
                     scale = 1.0 / 65536.0
-                    -- Determine meters vs cm from collider Z height (independent of station width!)
-                    local maxDzRaw = 0.0
+                    -- Determine Q16.16 meters vs cm via median collider Z height (immune to both wide stations and tall elevator/hangar shafts!)
+                    local dzList = {}
                     for _, rb in ipairs(reader.rawBoxes) do
                         local dzRaw = rb.z2 - rb.z1
-                        if dzRaw > maxDzRaw and dzRaw < 100000000.0 then maxDzRaw = dzRaw end
+                        if dzRaw > 0 and dzRaw < 100000000.0 then
+                            dzList[#dzList + 1] = dzRaw
+                        end
                     end
-                    if maxDzRaw > 0.0 and (maxDzRaw * scale) < 30.0 then
-                        scale = scale * 100.0
-                    elseif maxDzRaw == 0.0 and (reader.maxAbs * scale) < 2000.0 then
+                    if #dzList > 0 then
+                        table.sort(dzList)
+                        local medDz = dzList[math.max(1, math.floor(#dzList * 0.5))]
+                        if (medDz * scale) < 35.0 then
+                            scale = scale * 100.0
+                        end
+                    else
                         scale = scale * 100.0
                     end
                 elseif reader.maxAbs > 100000.0 then
@@ -2360,15 +2366,21 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
             local scale = 1.0
             if ws.maxAbs > 1000000.0 then
                 scale = 1.0 / 65536.0
-                -- Determine meters vs cm from collider Z height (independent of station width!)
-                local maxDzRaw = 0.0
+                -- Determine Q16.16 meters vs cm via median collider Z height (immune to both wide stations and tall elevator/hangar shafts!)
+                local dzList = {}
                 for _, rb in ipairs(ws.rawBoxes) do
                     local dzRaw = rb.z2 - rb.z1
-                    if dzRaw > maxDzRaw and dzRaw < 100000000.0 then maxDzRaw = dzRaw end
+                    if dzRaw > 0 and dzRaw < 100000000.0 then
+                        dzList[#dzList + 1] = dzRaw
+                    end
                 end
-                if maxDzRaw > 0.0 and (maxDzRaw * scale) < 30.0 then
-                    scale = scale * 100.0
-                elseif maxDzRaw == 0.0 and (ws.maxAbs * scale) < 2000.0 then
+                if #dzList > 0 then
+                    table.sort(dzList)
+                    local medDz = dzList[math.max(1, math.floor(#dzList * 0.5))]
+                    if (medDz * scale) < 35.0 then
+                        scale = scale * 100.0
+                    end
+                else
                     scale = scale * 100.0
                 end
             elseif ws.maxAbs > 100000.0 then
