@@ -779,7 +779,7 @@ function RT.CreateFloorRenderer(opts)
         pcall(function()
             local ops = 0
 
-            -- Phase 1: Wall borders
+            -- Phase 1: Wall borders (supports both axis-aligned and smooth rotated diagonal/curved segments)
             if ds.phase == 1 then
                 local tw0 = os.clock()
                 local walls = ds.walls
@@ -791,7 +791,7 @@ function RT.CreateFloorRenderer(opts)
                     local wy = (w.cy - oy) * PX_PER_CM
                     local ww = math.max(2.0, w.w * PX_PER_CM)
                     local wh = math.max(2.0, w.h * PX_PER_CM)
-                    DrawFilledRect(canvas, whiteTex, wx, wy, ww + wallPad, wh + wallPad, colors.WallBorder, 0.0)
+                    DrawFilledRect(canvas, whiteTex, wx, wy, ww + wallPad, wh + wallPad, colors.WallBorder, w.angleDeg or 0.0)
                     if ops >= 24 and os.clock() >= budgetEnd then break end
                 end
                 stats.wallsMs = stats.wallsMs + (os.clock() - tw0) * 1000.0
@@ -810,7 +810,9 @@ function RT.CreateFloorRenderer(opts)
                     local wy = (w.cy - oy) * PX_PER_CM
                     local ww = math.max(2.0, w.w * PX_PER_CM)
                     local wh = math.max(2.0, w.h * PX_PER_CM)
-                    DrawFilledRect(canvas, whiteTex, wx, wy, ww + 1.0, wh + 1.0, colors.WallFill, 0.0)
+                    local ang = w.angleDeg or 0.0
+                    local lenPad = (ang ~= 0.0) and (wallPad * 0.45) or 1.0
+                    DrawFilledRect(canvas, whiteTex, wx, wy, ww + lenPad, wh + 1.0, colors.WallFill, ang)
                     if ops >= 24 and os.clock() >= budgetEnd then break end
                 end
                 stats.wallsMs = stats.wallsMs + (os.clock() - tw0) * 1000.0
@@ -1018,9 +1020,19 @@ function RT.CreateFloorRenderer(opts)
         -- Platforms & dynamic zoom-adaptive grid lines render on MapCanvas beneath RT tiles.
     end
 
-    function inst.AddWall(cx, cy, w, h, deferDirty)
-        local wObj = { cx = cx, cy = cy, w = w, h = h }
-        local hw, hh = w * 0.5 + 30.0, h * 0.5 + 30.0
+    function inst.AddWall(cx, cy, w, h, deferDirty, angleDeg)
+        local ang = angleDeg or 0.0
+        local wObj = { cx = cx, cy = cy, w = w, h = h, angleDeg = ang }
+        local hw, hh
+        if ang ~= 0.0 then
+            local rad = math.rad(ang)
+            local ca, sa = math.abs(math.cos(rad)), math.abs(math.sin(rad))
+            hw = (w * ca + h * sa) * 0.5 + 35.0
+            hh = (w * sa + h * ca) * 0.5 + 35.0
+        else
+            hw = w * 0.5 + 30.0
+            hh = h * 0.5 + 30.0
+        end
         forEachOverlappingTile(cx - hw, cx + hw, cy - hh, cy + hh, true, function(t)
             t.walls[#t.walls + 1] = wObj
             if not deferDirty then
@@ -1285,6 +1297,580 @@ function RT.CreateFloorRenderer(opts)
     end
 
     return inst
+end
+
+--------------------------------------------------------------------------------
+-- Floor Shape Exterior Flood-Fill & Smooth Diagonal/Curved Wall Geometry
+--------------------------------------------------------------------------------
+
+local function PointSegDistSq(px, py, ax, ay, bx, by)
+    local vx, vy = bx - ax, by - ay
+    local len2 = vx * vx + vy * vy
+    if len2 <= 0.0001 then
+        local dx, dy = px - ax, py - ay
+        return dx * dx + dy * dy
+    end
+    local t = ((px - ax) * vx + (py - ay) * vy) / len2
+    if t < 0.0 then t = 0.0 elseif t > 1.0 then t = 1.0 end
+    local cx, cy = ax + t * vx, ay + t * vy
+    local dx, dy = px - cx, py - cy
+    return dx * dx + dy * dy
+end
+
+local function SimplifyRDP(pts, eps)
+    if #pts <= 2 then return pts end
+    local eps2 = eps * eps
+    local out = {}
+    local function rdp(i1, i2)
+        local maxD2 = -1.0
+        local maxIdx = -1
+        local p1, p2 = pts[i1], pts[i2]
+        for i = i1 + 1, i2 - 1 do
+            local d2 = PointSegDistSq(pts[i].x, pts[i].y, p1.x, p1.y, p2.x, p2.y)
+            if d2 > maxD2 then
+                maxD2 = d2
+                maxIdx = i
+            end
+        end
+        if maxD2 > eps2 and maxIdx > 0 then
+            rdp(i1, maxIdx)
+            rdp(maxIdx, i2)
+        else
+            if #out == 0 then out[1] = p1 end
+            out[#out + 1] = p2
+        end
+    end
+    rdp(1, #pts)
+    return out
+end
+
+local function ChaikinSmooth(pts, closed, iterations)
+    local cur = pts
+    for _ = 1, (iterations or 2) do
+        local n = #cur
+        if n < 3 then break end
+        local nxt = {}
+        if closed then
+            for i = 1, n do
+                local a = cur[i]
+                local b = cur[(i % n) + 1]
+                nxt[#nxt + 1] = { x = a.x * 0.75 + b.x * 0.25, y = a.y * 0.75 + b.y * 0.25 }
+                nxt[#nxt + 1] = { x = a.x * 0.25 + b.x * 0.75, y = a.y * 0.25 + b.y * 0.75 }
+            end
+        else
+            nxt[1] = cur[1]
+            for i = 1, n - 1 do
+                local a = cur[i]
+                local b = cur[i + 1]
+                if i > 1 then
+                    nxt[#nxt + 1] = { x = a.x * 0.75 + b.x * 0.25, y = a.y * 0.75 + b.y * 0.25 }
+                end
+                if i < n - 1 then
+                    nxt[#nxt + 1] = { x = a.x * 0.25 + b.x * 0.75, y = a.y * 0.25 + b.y * 0.75 }
+                end
+            end
+            nxt[#nxt + 1] = cur[n]
+        end
+        cur = nxt
+    end
+    return cur
+end
+
+local function SmoothWallColliders(rawWalls)
+    local straightWalls = {}
+    local smoothSegs = {}
+    if not rawWalls or #rawWalls == 0 then
+        return straightWalls, smoothSegs
+    end
+
+    local n = #rawWalls
+    local kind = {} -- 0 = always straight, 1 = small square, 2 = short cap
+    local dims = {}
+    for i = 1, n do
+        local w = rawWalls[i]
+        local bw = math.max(12.0, w.maxX - w.minX)
+        local bh = math.max(12.0, w.maxY - w.minY)
+        dims[i] = { bw = bw, bh = bh, ex = bw * 0.5, ey = bh * 0.5 }
+        if bw <= 175.0 and bh <= 175.0 then
+            kind[i] = 1
+        elseif math.min(bw, bh) <= 165.0 and math.max(bw, bh) <= 440.0 then
+            kind[i] = 2
+        else
+            kind[i] = 0
+        end
+    end
+
+    -- Build adjacency between small squares (kind=1) that step diagonally, plus short caps (kind=2) bridging them
+    local diagAdj = {}
+    local hasDiagStep = {}
+    for i = 1, n do
+        if kind[i] == 1 then
+            local wi, di = rawWalls[i], dims[i]
+            for j = i + 1, n do
+                if kind[j] == 1 then
+                    local wj, dj = rawWalls[j], dims[j]
+                    local dx = math.abs(wi.cx - wj.cx)
+                    local dy = math.abs(wi.cy - wj.cy)
+                    if dx <= (di.ex + dj.ex + 25.0) and dy <= (di.ey + dj.ey + 25.0) then
+                        if dx >= 30.0 and dy >= 30.0 then
+                            diagAdj[i] = diagAdj[i] or {}
+                            diagAdj[j] = diagAdj[j] or {}
+                            diagAdj[i][#diagAdj[i] + 1] = j
+                            diagAdj[j][#diagAdj[j] + 1] = i
+                            hasDiagStep[i] = true
+                            hasDiagStep[j] = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Attach short caps (kind=2) that directly touch a diagonal square on their end(s)
+    local chainAdj = {}
+    for i, list in pairs(diagAdj) do
+        chainAdj[i] = {}
+        for k = 1, #list do chainAdj[i][k] = list[k] end
+    end
+    for i = 1, n do
+        if kind[i] == 2 then
+            local wi, di = rawWalls[i], dims[i]
+            local touchingDiag = {}
+            for j = 1, n do
+                if hasDiagStep[j] then
+                    local wj, dj = rawWalls[j], dims[j]
+                    local dx = math.abs(wi.cx - wj.cx)
+                    local dy = math.abs(wi.cy - wj.cy)
+                    if dx <= (di.ex + dj.ex + 25.0) and dy <= (di.ey + dj.ey + 25.0) then
+                        touchingDiag[#touchingDiag + 1] = j
+                    end
+                end
+            end
+            if #touchingDiag >= 2 then
+                chainAdj[i] = chainAdj[i] or {}
+                for k = 1, #touchingDiag do
+                    local j = touchingDiag[k]
+                    chainAdj[i][#chainAdj[i] + 1] = j
+                    chainAdj[j] = chainAdj[j] or {}
+                    chainAdj[j][#chainAdj[j] + 1] = i
+                end
+            end
+        end
+    end
+
+    -- Collect connected staircase components
+    local visited = {}
+    local consumed = {}
+    local components = {}
+    for i = 1, n do
+        if chainAdj[i] and not visited[i] then
+            local comp = {}
+            local q = { i }
+            visited[i] = true
+            local qh = 1
+            while qh <= #q do
+                local u = q[qh]; qh = qh + 1
+                comp[#comp + 1] = u
+                local nb = chainAdj[u]
+                if nb then
+                    for k = 1, #nb do
+                        local v = nb[k]
+                        if not visited[v] then
+                            visited[v] = true
+                            q[#q + 1] = v
+                        end
+                    end
+                end
+            end
+            -- Verify component has >= 3 nodes and spans both X and Y (true diagonal or curve)
+            if #comp >= 3 then
+                local minX, maxX, minY, maxY = math.huge, -math.huge, math.huge, -math.huge
+                for k = 1, #comp do
+                    local w = rawWalls[comp[k]]
+                    if w.cx < minX then minX = w.cx end
+                    if w.cx > maxX then maxX = w.cx end
+                    if w.cy < minY then minY = w.cy end
+                    if w.cy > maxY then maxY = w.cy end
+                end
+                if (maxX - minX) >= 160.0 and (maxY - minY) >= 160.0 then
+                    components[#components + 1] = comp
+                    for k = 1, #comp do consumed[comp[k]] = true end
+                end
+            end
+        end
+    end
+
+    -- Emit all non-consumed walls as crisp straightWalls
+    for i = 1, n do
+        if not consumed[i] then
+            local w, d = rawWalls[i], dims[i]
+            straightWalls[#straightWalls + 1] = {
+                cx = w.cx, cy = w.cy, w = d.bw, h = d.bh,
+                minX = w.minX, maxX = w.maxX, minY = w.minY, maxY = w.maxY,
+                angleDeg = 0.0,
+            }
+        end
+    end
+
+    -- Helper to snap an open chain endpoint flush into the nearest touching straight wall
+    local function anchorEndpoint(pt, prevPt)
+        local bestPt = nil
+        local bestD2 = 150.0 * 150.0
+        for i = 1, #straightWalls do
+            local sw = straightWalls[i]
+            -- Nearest point on sw AABB to pt
+            local nx = math.max(sw.minX, math.min(sw.maxX, pt.x))
+            local ny = math.max(sw.minY, math.min(sw.maxY, pt.y))
+            local dx, dy = nx - pt.x, ny - pt.y
+            local d2 = dx * dx + dy * dy
+            if d2 < bestD2 then
+                bestD2 = d2
+                -- Pull slightly into the straight wall's centerline along its thin axis for seamless border fusion
+                local ax, ay = nx, ny
+                if sw.w <= 160.0 then ax = sw.cx end
+                if sw.h <= 160.0 then ay = sw.cy end
+                if (ax - pt.x) * (ax - pt.x) + (ay - pt.y) * (ay - pt.y) <= 170.0 * 170.0 then
+                    bestPt = { x = ax, y = ay }
+                else
+                    bestPt = { x = nx, y = ny }
+                end
+            end
+        end
+        if bestPt then return bestPt end
+        if prevPt then
+            local vx, vy = pt.x - prevPt.x, pt.y - prevPt.y
+            local vlen = math.sqrt(vx * vx + vy * vy)
+            if vlen > 1.0 then
+                return { x = pt.x + (vx / vlen) * 45.0, y = pt.y + (vy / vlen) * 45.0 }
+            end
+        end
+        return pt
+    end
+
+    -- Trace, smooth, and emit rotated wall segments for each staircase component
+    for cIdx = 1, #components do
+        local comp = components[cIdx]
+        -- Find a degree-1 endpoint (open chain) or arbitrary start (closed ring)
+        local startNode = comp[1]
+        local isClosed = true
+        for k = 1, #comp do
+            local u = comp[k]
+            if chainAdj[u] and #chainAdj[u] == 1 then
+                startNode = u
+                isClosed = false
+                break
+            end
+        end
+
+        local ordered = {}
+        local used = {}
+        local cur = startNode
+        while cur and not used[cur] do
+            used[cur] = true
+            ordered[#ordered + 1] = cur
+            local nb = chainAdj[cur]
+            local nextNode = nil
+            if nb then
+                for k = 1, #nb do
+                    if not used[nb[k]] then
+                        nextNode = nb[k]
+                        break
+                    end
+                end
+            end
+            cur = nextNode
+        end
+
+        -- Build centerline points and compute average wall thickness
+        local pts = {}
+        local thickSum, thickCnt = 0.0, 0
+        for k = 1, #ordered do
+            local idx = ordered[k]
+            local w, d = rawWalls[idx], dims[idx]
+            thickSum = thickSum + math.min(d.bw, d.bh)
+            thickCnt = thickCnt + 1
+            if kind[idx] == 2 then
+                -- Two points along a short cap so curved arcs preserve flat cap spans cleanly
+                local pA, pB
+                if d.bw >= d.bh then
+                    local off = math.max(20.0, d.ex - 50.0)
+                    pA = { x = w.cx - off, y = w.cy }
+                    pB = { x = w.cx + off, y = w.cy }
+                else
+                    local off = math.max(20.0, d.ey - 50.0)
+                    pA = { x = w.cx, y = w.cy - off }
+                    pB = { x = w.cx, y = w.cy + off }
+                end
+                local ref = pts[#pts]
+                if ref then
+                    local dA = (pA.x - ref.x)^2 + (pA.y - ref.y)^2
+                    local dB = (pB.x - ref.x)^2 + (pB.y - ref.y)^2
+                    if dB < dA then pA, pB = pB, pA end
+                elseif ordered[k + 1] then
+                    local nw = rawWalls[ordered[k + 1]]
+                    local dA = (pA.x - nw.cx)^2 + (pA.y - nw.cy)^2
+                    local dB = (pB.x - nw.cx)^2 + (pB.y - nw.cy)^2
+                    if dA < dB then pA, pB = pB, pA end
+                end
+                pts[#pts + 1] = pA
+                pts[#pts + 1] = pB
+            else
+                pts[#pts + 1] = { x = w.cx, y = w.cy }
+            end
+        end
+
+        local avgThick = (thickCnt > 0) and math.max(55.0, math.min(115.0, (thickSum / thickCnt) * 0.92)) or 92.0
+
+        if #pts >= 2 then
+            if not isClosed then
+                local pStart = anchorEndpoint(pts[1], pts[2])
+                local pEnd = anchorEndpoint(pts[#pts], pts[#pts - 1])
+                table.insert(pts, 1, pStart)
+                pts[#pts + 1] = pEnd
+            end
+
+            -- Check if collinear straight diagonal (e.g. Corner Module) vs curved arc (e.g. Command Module)
+            local maxDev2 = 0.0
+            if not isClosed then
+                local p1, pn = pts[1], pts[#pts]
+                for k = 2, #pts - 1 do
+                    local d2 = PointSegDistSq(pts[k].x, pts[k].y, p1.x, p1.y, pn.x, pn.y)
+                    if d2 > maxDev2 then maxDev2 = d2 end
+                end
+            end
+
+            local finalPts
+            if not isClosed and maxDev2 <= (32.0 * 32.0) then
+                finalPts = { pts[1], pts[#pts] }
+            else
+                finalPts = SimplifyRDP(ChaikinSmooth(pts, isClosed, 2), 6.0)
+            end
+
+            local segCount = isClosed and #finalPts or (#finalPts - 1)
+            for k = 1, segCount do
+                local a = finalPts[k]
+                local b = finalPts[(k % #finalPts) + 1]
+                local dx, dy = b.x - a.x, b.y - a.y
+                local len = math.sqrt(dx * dx + dy * dy)
+                if len >= 4.0 then
+                    smoothSegs[#smoothSegs + 1] = {
+                        x1 = a.x, y1 = a.y, x2 = b.x, y2 = b.y,
+                        cx = (a.x + b.x) * 0.5,
+                        cy = (a.y + b.y) * 0.5,
+                        w = len,
+                        h = avgThick,
+                        angleDeg = math.deg(math.atan(dy, dx)),
+                    }
+                end
+            end
+        end
+    end
+
+    return straightWalls, smoothSegs
+end
+
+-- Computes exact interior floor fill rectangles (via exterior BFS flood-fill + greedy 2D meshing),
+-- open-air dock pads, and smoothed diagonal/curved wall segments for a floor.
+function RT.BuildFloorGeometry(floor)
+    local straightWalls, smoothSegs = SmoothWallColliders(floor and floor.walls or nil)
+    local allWalls = {}
+    for i = 1, #straightWalls do allWalls[#allWalls + 1] = straightWalls[i] end
+    for i = 1, #smoothSegs do allWalls[#allWalls + 1] = smoothSegs[i] end
+
+    local platforms = floor and floor.platforms or {}
+    local openPads = {}
+    local floorRects = {}
+
+    if #platforms == 0 then
+        return { floorRects = floorRects, openPads = openPads, walls = allWalls }
+    end
+
+    if #allWalls == 0 then
+        for i = 1, #platforms do
+            local b = platforms[i].bounds
+            openPads[#openPads + 1] = { cx = b.cx, cy = b.cy, w = b.ex * 2.0, h = b.ey * 2.0 }
+        end
+        return { floorRects = floorRects, openPads = openPads, walls = allWalls }
+    end
+
+    -- Compute tight floor AABB over platforms
+    local bMinX, bMaxX, bMinY, bMaxY = math.huge, -math.huge, math.huge, -math.huge
+    for i = 1, #platforms do
+        local b = platforms[i].bounds
+        if b.cx - b.ex < bMinX then bMinX = b.cx - b.ex end
+        if b.cx + b.ex > bMaxX then bMaxX = b.cx + b.ex end
+        if b.cy - b.ey < bMinY then bMinY = b.cy - b.ey end
+        if b.cy + b.ey > bMaxY then bMaxY = b.cy + b.ey end
+    end
+
+    local spanX = math.max(100.0, bMaxX - bMinX)
+    local spanY = math.max(100.0, bMaxY - bMinY)
+    local cell = 50.0
+    if (math.ceil(spanX / cell) + 4) * (math.ceil(spanY / cell) + 4) > 160000 then
+        cell = 100.0
+    end
+    if (math.ceil(spanX / cell) + 4) * (math.ceil(spanY / cell) + 4) > 220000 then
+        cell = 200.0
+    end
+
+    local origX = math.floor(bMinX / cell) * cell - cell * 2.0
+    local origY = math.floor(bMinY / cell) * cell - cell * 2.0
+    local cols = math.ceil((bMaxX - origX) / cell) + 3
+    local rows = math.ceil((bMaxY - origY) / cell) + 3
+    local total = cols * rows
+
+    -- 0 = empty space, 1 = candidate floor, 2 = wall barrier, 3 = exterior overhang, 4 = emitted
+    local grid = {}
+    for i = 1, total do grid[i] = 0 end
+
+    local function toIdx(ix, iy) return iy * cols + ix + 1 end
+    local function clampX(ix) if ix < 0 then return 0 elseif ix >= cols then return cols - 1 else return ix end end
+    local function clampY(iy) if iy < 0 then return 0 elseif iy >= rows then return rows - 1 else return iy end end
+
+    -- 1. Mark platform bounding boxes as candidate floor (1)
+    for i = 1, #platforms do
+        local b = platforms[i].bounds
+        local x0 = clampX(math.floor((b.cx - b.ex - origX + 2.0) / cell))
+        local x1 = clampX(math.floor((b.cx + b.ex - origX - 2.0) / cell))
+        local y0 = clampY(math.floor((b.cy - b.ey - origY + 2.0) / cell))
+        local y1 = clampY(math.floor((b.cy + b.ey - origY - 2.0) / cell))
+        for iy = y0, y1 do
+            local rowBase = iy * cols + 1
+            for ix = x0, x1 do
+                grid[rowBase + ix] = 1
+            end
+        end
+    end
+
+    -- 2. Rasterize straight walls and smooth wall segments as 4-connected watertight WALL (2)
+    for i = 1, #straightWalls do
+        local sw = straightWalls[i]
+        local x0 = clampX(math.floor((sw.minX - origX + 2.0) / cell))
+        local x1 = clampX(math.floor((sw.maxX - origX - 2.0) / cell))
+        local y0 = clampY(math.floor((sw.minY - origY + 2.0) / cell))
+        local y1 = clampY(math.floor((sw.maxY - origY - 2.0) / cell))
+        for iy = y0, y1 do
+            local rowBase = iy * cols + 1
+            for ix = x0, x1 do
+                grid[rowBase + ix] = 2
+            end
+        end
+    end
+
+    local stepCm = cell * 0.35
+    for i = 1, #smoothSegs do
+        local s = smoothSegs[i]
+        local steps = math.max(1, math.ceil(s.w / stepCm))
+        local prevIx, prevIy = nil, nil
+        for k = 0, steps do
+            local t = k / steps
+            local px = s.x1 + (s.x2 - s.x1) * t
+            local py = s.y1 + (s.y2 - s.y1) * t
+            local ix = clampX(math.floor((px - origX) / cell))
+            local iy = clampY(math.floor((py - origY) / cell))
+            grid[toIdx(ix, iy)] = 2
+            if prevIx and prevIy and ix ~= prevIx and iy ~= prevIy then
+                -- Bridge diagonal step cardinally so 4-connected BFS can never leak across a 45-deg wall
+                grid[toIdx(ix, prevIy)] = 2
+            end
+            prevIx, prevIy = ix, iy
+        end
+    end
+
+    -- 3. Exterior 4-connected BFS from empty space (0) into candidate floor (1) -> mark exterior overhang (3)
+    local q = {}
+    local qh, qt = 1, 0
+    for iy = 1, rows - 2 do
+        local rowBase = iy * cols + 1
+        for ix = 1, cols - 2 do
+            local idx = rowBase + ix
+            if grid[idx] == 1 then
+                if grid[idx - 1] == 0 or grid[idx + 1] == 0 or grid[idx - cols] == 0 or grid[idx + cols] == 0 then
+                    grid[idx] = 3
+                    qt = qt + 1
+                    q[qt] = idx
+                end
+            end
+        end
+    end
+    while qh <= qt do
+        local idx = q[qh]; qh = qh + 1
+        local n1 = idx - 1;    if grid[n1] == 1 then grid[n1] = 3; qt = qt + 1; q[qt] = n1 end
+        local n2 = idx + 1;    if grid[n2] == 1 then grid[n2] = 3; qt = qt + 1; q[qt] = n2 end
+        local n3 = idx - cols; if grid[n3] == 1 then grid[n3] = 3; qt = qt + 1; q[qt] = n3 end
+        local n4 = idx + cols; if grid[n4] == 1 then grid[n4] = 3; qt = qt + 1; q[qt] = n4 end
+    end
+
+    -- 4. Identify open-air docks / landing pads (platforms with zero enclosed interior cells)
+    for i = 1, #platforms do
+        local b = platforms[i].bounds
+        local x0 = clampX(math.floor((b.cx - b.ex - origX + 2.0) / cell))
+        local x1 = clampX(math.floor((b.cx + b.ex - origX - 2.0) / cell))
+        local y0 = clampY(math.floor((b.cy - b.ey - origY + 2.0) / cell))
+        local y1 = clampY(math.floor((b.cy + b.ey - origY - 2.0) / cell))
+        local enclosedCnt, extCnt = 0, 0
+        for iy = y0, y1 do
+            local rowBase = iy * cols + 1
+            for ix = x0, x1 do
+                local v = grid[rowBase + ix]
+                if v == 1 then enclosedCnt = enclosedCnt + 1
+                elseif v == 3 then extCnt = extCnt + 1 end
+            end
+        end
+        if enclosedCnt == 0 and extCnt > 0 then
+            openPads[#openPads + 1] = { cx = b.cx, cy = b.cy, w = b.ex * 2.0, h = b.ey * 2.0 }
+        end
+    end
+
+    -- 5. Greedy 2D rectangle meshing over remaining enclosed interior cells (grid == 1)
+    for iy = 0, rows - 1 do
+        local rowBase = iy * cols + 1
+        local ix = 0
+        while ix < cols do
+            if grid[rowBase + ix] == 1 then
+                local runW = 1
+                while (ix + runW) < cols and grid[rowBase + ix + runW] == 1 do
+                    runW = runW + 1
+                end
+                local runH = 1
+                while (iy + runH) < rows do
+                    local nextBase = (iy + runH) * cols + 1
+                    local allOne = true
+                    for k = 0, runW - 1 do
+                        if grid[nextBase + ix + k] ~= 1 then
+                            allOne = false
+                            break
+                        end
+                    end
+                    if not allOne then break end
+                    runH = runH + 1
+                end
+                for dy = 0, runH - 1 do
+                    local mBase = (iy + dy) * cols + 1
+                    for dx = 0, runW - 1 do
+                        grid[mBase + ix + dx] = 4
+                    end
+                end
+                local rw = runW * cell
+                local rh = runH * cell
+                floorRects[#floorRects + 1] = {
+                    cx = origX + ix * cell + rw * 0.5,
+                    cy = origY + iy * cell + rh * 0.5,
+                    w = rw,
+                    h = rh,
+                }
+                ix = ix + runW
+            else
+                ix = ix + 1
+            end
+        end
+    end
+
+    return {
+        floorRects = floorRects,
+        openPads = openPads,
+        walls = allWalls,
+    }
 end
 
 return RT

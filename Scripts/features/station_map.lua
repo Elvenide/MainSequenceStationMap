@@ -4295,14 +4295,46 @@ RefreshStationMapCanvas = function(machinesOnly)
             UpdateGridAppearanceForZoom(ViewTransform.scale / BASE_PX_PER_CM)
         end
 
-        for _, pe in ipairs(floor.platforms) do
-            local b = pe.bounds
-            local mx, my = WorldToBaseCanvas(b.cx, b.cy)
-            local mw = math.max(12.0, b.ex * 2.0 * BASE_PX_PER_CM)
-            local mh = math.max(12.0, b.ey * 2.0 * BASE_PX_PER_CM)
+        local wallCountNow = (floor.walls and #floor.walls) or 0
+        local platCountNow = (floor.platforms and #floor.platforms) or 0
+        local floorGeom = floor._geomCache
+        if not (floorGeom and floorGeom.wallCount == wallCountNow and floorGeom.platCount == platCountNow) then
+            if Perf.RT and Perf.RT.BuildFloorGeometry then
+                floorGeom = Perf.RT.BuildFloorGeometry(floor)
+                floorGeom.wallCount = wallCountNow
+                floorGeom.platCount = platCountNow
+                floor._geomCache = floorGeom
+            else
+                floorGeom = nil
+            end
+        end
 
-            AddBorderFast(outer, MapUI.MapCanvas, mx, my, mw, mh, COLORS.ModuleFill, 2)
-            RenderBorderOutline(outer, MapUI.MapCanvas, mx, my, mw, mh, 5.5, COLORS.ModuleBorder, 4)
+        if floorGeom then
+            for i = 1, #floorGeom.floorRects do
+                local fr = floorGeom.floorRects[i]
+                local mx, my = WorldToBaseCanvas(fr.cx, fr.cy)
+                local mw = math.max(6.0, fr.w * BASE_PX_PER_CM) + 0.6
+                local mh = math.max(6.0, fr.h * BASE_PX_PER_CM) + 0.6
+                AddBorderFast(outer, MapUI.MapCanvas, mx, my, mw, mh, COLORS.ModuleFill, 2)
+            end
+            for i = 1, #floorGeom.openPads do
+                local pad = floorGeom.openPads[i]
+                local mx, my = WorldToBaseCanvas(pad.cx, pad.cy)
+                local mw = math.max(12.0, pad.w * BASE_PX_PER_CM)
+                local mh = math.max(12.0, pad.h * BASE_PX_PER_CM)
+                AddBorderFast(outer, MapUI.MapCanvas, mx, my, mw, mh, COLORS.ModuleFill, 2)
+                RenderBorderOutline(outer, MapUI.MapCanvas, mx, my, mw, mh, 5.5, COLORS.ModuleBorder, 4)
+            end
+        else
+            for _, pe in ipairs(floor.platforms) do
+                local b = pe.bounds
+                local mx, my = WorldToBaseCanvas(b.cx, b.cy)
+                local mw = math.max(12.0, b.ex * 2.0 * BASE_PX_PER_CM)
+                local mh = math.max(12.0, b.ey * 2.0 * BASE_PX_PER_CM)
+
+                AddBorderFast(outer, MapUI.MapCanvas, mx, my, mw, mh, COLORS.ModuleFill, 2)
+                RenderBorderOutline(outer, MapUI.MapCanvas, mx, my, mw, mh, 5.5, COLORS.ModuleBorder, 4)
+            end
         end
 
         if not useRT and floor.walls and #floor.walls > 0 then
@@ -4435,7 +4467,25 @@ RefreshStationMapCanvas = function(machinesOnly)
                 Perf.ActiveRT = rtFloor
 
             local deferWallDirty = (#(floor.machines or {}) > 0)
-            if floor.walls and #floor.walls > 0 then
+            local wallCountRT = (floor.walls and #floor.walls) or 0
+            local platCountRT = (floor.platforms and #floor.platforms) or 0
+            local rtGeom = floor._geomCache
+            if not (rtGeom and rtGeom.wallCount == wallCountRT and rtGeom.platCount == platCountRT) then
+                if Perf.RT and Perf.RT.BuildFloorGeometry and wallCountRT > 0 then
+                    rtGeom = Perf.RT.BuildFloorGeometry(floor)
+                    rtGeom.wallCount = wallCountRT
+                    rtGeom.platCount = platCountRT
+                    floor._geomCache = rtGeom
+                else
+                    rtGeom = nil
+                end
+            end
+            if rtGeom and rtGeom.walls and #rtGeom.walls > 0 then
+                for i = 1, #rtGeom.walls do
+                    local w = rtGeom.walls[i]
+                    rtFloor.AddWall(w.cx, w.cy, math.max(12.0, w.w), math.max(12.0, w.h), deferWallDirty, w.angleDeg)
+                end
+            elseif floor.walls and #floor.walls > 0 then
                 for _, w in ipairs(floor.walls) do
                     rtFloor.AddWall(w.cx, w.cy, math.max(12.0, w.maxX - w.minX), math.max(12.0, w.maxY - w.minY), deferWallDirty)
                 end
@@ -8231,7 +8281,7 @@ local function OpenStationMap()
         if openStationAddr and CurrentStation:GetAddress() ~= openStationAddr then return end
         Core.Log(string.format("[StationMap] Async station scan finished in %.0fms; populating floor %d",
             (os.clock() - t0) * 1000.0, SelectedFloorIdx))
-        RefreshStationMapCanvas(true)
+        RefreshStationMapCanvas(false)
         UpdateStatusBanner()
     end)
     local t1 = os.clock()
