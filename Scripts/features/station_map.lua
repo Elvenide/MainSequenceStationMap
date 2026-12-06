@@ -128,6 +128,8 @@ local function AddBorderFast(outer, canvas, x, y, w, h, col, zOrder)
     return b, s
 end
 
+local Perf
+
 local function IsMapOpen()
     if not (MapWinVisible and Core.IsValidObj(ActiveMapWin)) then
         return false
@@ -166,7 +168,7 @@ local RenderedConveyors = {} -- subset of RenderedMachines where cat == "Conveyo
 local RenderedPorts = {}     -- unconnected item ports: { idx, x, y, halfW, halfH, isInput, isOutput, machineName }
 
 -- Consolidated performance state & helpers (single local table to stay well under Lua's 200-local limit)
-local Perf = {
+Perf = {
     RT = require("station_map_rt"),
     ActiveRT = nil,
     FloorRTCache = {},          -- floorIdx -> cached RT floor state for instant <1ms floor switching (3-floor LRU cap)
