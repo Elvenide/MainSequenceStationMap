@@ -48,6 +48,7 @@ local CachedFont = nil
 local FontSearched = false
 local CachedImageCls = nil
 local ItemTexCache = {} -- itemAddr -> UTexture2D or false
+local GridTileRTCache = {} -- tier (1..3) -> UTextureRenderTarget2D
 local ProbeDone = false
 local ProbeSucceeded = false
 
@@ -215,7 +216,80 @@ end
 
 function RT.ResetCaches()
     ItemTexCache = {}
+    GridTileRTCache = {}
     CachedImageCls = nil
+end
+
+-- Renders and caches a 384x384 (8x8 cells at 48px/cell) seamless repeating grid RenderTarget2D
+-- for zoom tier 1 (1-cell + 4-cell + 8-cell), tier 2 (4-cell + 8-cell), or tier 3 (8-cell only).
+function RT.GetOrCreateGridTileRT(worldCtx, tier, baseCellPx, colors)
+    local tIdx = tonumber(tier) or 1
+    local existing = GridTileRTCache[tIdx]
+    if Core.IsValidObj(existing) then
+        return existing
+    end
+    local krl = GetKRL()
+    local whiteTex = GetWhiteTex()
+    if not Core.IsValidObj(krl) or not Core.IsValidObj(worldCtx) or not Core.IsValidObj(whiteTex) then
+        return nil
+    end
+    local cellPx = math.floor((tonumber(baseCellPx) or 48.0) + 0.5)
+    local tilePx = cellPx * 8
+    local okRT, rt = CreateRT2D(krl, worldCtx, tilePx, tilePx)
+    if not okRT or not Core.IsValidObj(rt) then
+        return nil
+    end
+
+    local canvas, ctx = BeginDrawRT(krl, worldCtx, rt)
+    if not Core.IsValidObj(canvas) then
+        return nil
+    end
+
+    local minorCol = (colors and colors.GridLine)  or { R = 0.22, G = 0.26, B = 0.32, A = 0.28 }
+    local majorCol = (colors and colors.GridMajor) or { R = 0.34, G = 0.40, B = 0.48, A = 0.52 }
+
+    pcall(function()
+        local fTile = tilePx * 1.0
+        local mid = fTile * 0.5
+        for i = 0, 7 do
+            local isMajor8 = (i == 0)
+            local isMajor4 = (i == 0 or i == 4)
+            local drawLine = (tIdx == 1) or (tIdx == 2 and isMajor4) or (tIdx >= 3 and isMajor8)
+            if drawLine then
+                local isEmph = (tIdx == 1 and isMajor4) or (tIdx >= 2 and isMajor8)
+                local col = isEmph and majorCol or minorCol
+                local thick = isEmph and ((tIdx >= 3) and 3.4 or 2.2) or 1.35
+                local pos = i * cellPx
+                if i == 0 then
+                    -- Split seam line across left/top (0) and right/bottom (tilePx) edges so tiling wraps seamlessly
+                    local halfT = thick * 0.5
+                    TMP_POS.X = 0.0;            TMP_POS.Y = 0.0
+                    TMP_SIZE.X = halfT;         TMP_SIZE.Y = fTile
+                    canvas:K2_DrawTexture(whiteTex, TMP_POS, TMP_SIZE, UV0, UV1, col, BLEND_TRANSLUCENT, 0.0, PIVOT_CENTER)
+                    TMP_POS.X = fTile - halfT;  TMP_POS.Y = 0.0
+                    canvas:K2_DrawTexture(whiteTex, TMP_POS, TMP_SIZE, UV0, UV1, col, BLEND_TRANSLUCENT, 0.0, PIVOT_CENTER)
+
+                    TMP_POS.X = 0.0;            TMP_POS.Y = 0.0
+                    TMP_SIZE.X = fTile;         TMP_SIZE.Y = halfT
+                    canvas:K2_DrawTexture(whiteTex, TMP_POS, TMP_SIZE, UV0, UV1, col, BLEND_TRANSLUCENT, 0.0, PIVOT_CENTER)
+                    TMP_POS.X = 0.0;            TMP_POS.Y = fTile - halfT
+                    canvas:K2_DrawTexture(whiteTex, TMP_POS, TMP_SIZE, UV0, UV1, col, BLEND_TRANSLUCENT, 0.0, PIVOT_CENTER)
+                else
+                    TMP_POS.X = pos - thick * 0.5; TMP_POS.Y = 0.0
+                    TMP_SIZE.X = thick;            TMP_SIZE.Y = fTile
+                    canvas:K2_DrawTexture(whiteTex, TMP_POS, TMP_SIZE, UV0, UV1, col, BLEND_TRANSLUCENT, 0.0, PIVOT_CENTER)
+
+                    TMP_POS.X = 0.0;               TMP_POS.Y = pos - thick * 0.5
+                    TMP_SIZE.X = fTile;            TMP_SIZE.Y = thick
+                    canvas:K2_DrawTexture(whiteTex, TMP_POS, TMP_SIZE, UV0, UV1, col, BLEND_TRANSLUCENT, 0.0, PIVOT_CENTER)
+                end
+            end
+        end
+    end)
+    EndDrawRT(krl, worldCtx, ctx)
+
+    GridTileRTCache[tIdx] = rt
+    return rt
 end
 
 --------------------------------------------------------------------------------
@@ -955,6 +1029,13 @@ function RT.CreateFloorRenderer(opts)
         end)
     end
 
+    function inst.MarkTileCoordsDirty(tx, ty)
+        local t = tiles[tileKey(tx, ty)]
+        if t and t.needsClear and not t.dirty then
+            markTileDirty(t)
+        end
+    end
+
     function inst.MarkAllTilesDirtySorted(vcx, vcy)
         local cx = vcx or 0.0
         local cy = vcy or 0.0
@@ -1002,7 +1083,7 @@ function RT.CreateFloorRenderer(opts)
         forEachOverlappingTile(minX, maxX, minY, maxY, true, function(t)
             t.machines[mAddr] = drawEntry
             recordTouched(t)
-            if not deferDirty then
+            if (not deferDirty) or t.hasRenderedOnce or (t.drawState ~= nil) then
                 if t.hasRenderedOnce and not t.needsClear and Core.IsValidObj(t.rt) then
                     t.addMachines[#t.addMachines + 1] = drawEntry
                     enqueueTileDirty(t)
@@ -1027,7 +1108,7 @@ function RT.CreateFloorRenderer(opts)
                     end
                     list[#list + 1] = p
                     recordTouched(t)
-                    if not deferDirty then
+                    if (not deferDirty) or t.hasRenderedOnce or (t.drawState ~= nil) then
                         if t.hasRenderedOnce and not t.needsClear and Core.IsValidObj(t.rt) then
                             t.addPorts[#t.addPorts + 1] = p
                             enqueueTileDirty(t)
@@ -1052,7 +1133,7 @@ function RT.CreateFloorRenderer(opts)
         forEachOverlappingTile(minX, maxX, minY, maxY, true, function(t)
             t.links[pKey] = linkEntry
             touched[#touched + 1] = t
-            if not deferDirty then
+            if (not deferDirty) or t.hasRenderedOnce or (t.drawState ~= nil) then
                 if t.hasRenderedOnce and not t.needsClear and Core.IsValidObj(t.rt) then
                     t.addLinks[#t.addLinks + 1] = linkEntry
                     enqueueTileDirty(t)
