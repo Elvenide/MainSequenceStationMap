@@ -298,8 +298,6 @@ local DISALLOWED_WALL_ANCHOR_CLASSES = {
     ["/Script/CoreUObject.Object"] = true,
     ["/Script/Engine.Actor"] = true,
     ["/Script/Engine.ActorComponent"] = true,
-    ["/Script/Engine.World"] = true,
-    ["/Script/Engine.Level"] = true,
 }
 
 local function TryEnsureStructColliderProps(cols, refCid1)
@@ -455,7 +453,8 @@ local function OpenStationWallColliderReader(station)
     if not anchor then
         for _, searchCls in ipairs({
             "CharacterCollisionEnvironment", "GameInstance", "LocalPlayer", "GameViewportClient",
-            "DMSWorldSubsystem", "DMSWorld", "StationObject", "DMSObject",
+            "DMSWorldSubsystem", "DMSWorld", "World", "Level", "StationObject", "DMSObject",
+            "Inventory", "PowerGrid", "BoxComponent", "StaticMeshComponent",
         }) do
             local okL, list = pcall(FindAllOf, searchCls)
             if okL and list then
@@ -510,8 +509,11 @@ local function OpenStationWallColliderReader(station)
 
     local rawCid1 = readIntAt(dataAddr + 0x18)
     if refCid1 ~= nil and rawCid1 ~= refCid1 then
+        Core.Log(string.format("[StationData] WallColliders cid_mismatch (%s != %s) anchor=%s num=%d",
+            tostring(rawCid1), tostring(refCid1), tostring(anchor.clsPath), num))
         return nil, nil, string.format("cid_mismatch(%s!=%s)", tostring(rawCid1), tostring(refCid1))
     end
+    Core.Log(string.format("[StationData] WallColliders reader ready: anchor=%s num=%d", tostring(anchor.clsPath), num))
 
     local function readColliderBoxOffset(i)
         local elemAddr = dataAddr + (i - 1) * COLLIDER_STRIDE
