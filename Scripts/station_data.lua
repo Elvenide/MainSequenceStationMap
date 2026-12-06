@@ -286,6 +286,243 @@ local CachedBlockBoundsByCls = {}  -- clsAddr -> { ex = n, ey = n, ez = n, offLx
 local CachedStationWallsByKey = {} -- stationKey -> { count = n, walls = { ... } }
 local CachedWallAnchors = {}       -- addr -> { obj, addr, clsPath }
 local CachedWallPropNames = {}     -- "clsPath:offset" -> propName
+local CachedWallPropCount = 0
+local MAX_WALL_CUSTOM_PROPS = 18000
+local StructColliderPropsState = nil -- nil = untested, true = supported, false = unsupported
+
+local ALLOWED_NATIVE_WALL_ANCHOR_CLASSES = {
+    ["/Script/MainSequence.CharacterCollisionEnvironment"] = true,
+    ["/Script/MainSequence.StationObject"] = true,
+    ["/Script/Engine.GameInstance"] = true,
+    ["/Script/Engine.LocalPlayer"] = true,
+    ["/Script/Engine.GameViewportClient"] = true,
+}
+
+local function TryEnsureStructColliderProps(cols, refCid1)
+    if StructColliderPropsState == false then return false end
+    if StructColliderPropsState == nil then
+        StructColliderPropsState = false
+        if type(RegisterCustomProperty) == "function" and type(PropertyTypes) == "table" then
+            local defs = {
+                { "EqolColMinX",   0x00 },
+                { "EqolColMinY",   0x04 },
+                { "EqolColMinZ",   0x08 },
+                { "EqolColMaxX",   0x0C },
+                { "EqolColMaxY",   0x10 },
+                { "EqolColMaxZ",   0x14 },
+                { "EqolColCidChk", 0x18 },
+            }
+            local allOk = true
+            for i = 1, #defs do
+                local okR = pcall(RegisterCustomProperty, {
+                    Name = defs[i][1],
+                    Type = PropertyTypes.IntProperty,
+                    BelongsToClass = "/Script/MainSequence.CharacterCollider",
+                    OffsetInternal = defs[i][2],
+                })
+                if not okR then
+                    allOk = false
+                    break
+                end
+            end
+            if allOk then
+                local okTest, validTest = pcall(function()
+                    local c1 = cols[1]
+                    if not c1 then return false end
+                    local x1 = tonumber(c1.EqolColMinX)
+                    local chk = tonumber(c1.EqolColCidChk)
+                    if type(x1) ~= "number" or type(chk) ~= "number" then return false end
+                    if refCid1 ~= nil and chk ~= refCid1 then return false end
+                    return true
+                end)
+                if okTest and validTest == true then
+                    StructColliderPropsState = true
+                end
+            end
+        end
+    end
+    return StructColliderPropsState == true
+end
+
+local function OpenStationWallColliderReader(station)
+    if not Core.IsValidObj(station) then return nil, nil, "no_station" end
+    local env = nil
+    pcall(function()
+        if station.GetCollisionEnv then env = station:GetCollisionEnv() end
+        if not Core.IsValidObj(env) then env = station.CollisionEnv end
+    end)
+    if not Core.IsValidObj(env) or not env.Colliders then
+        return nil, nil, "no_env"
+    end
+    local cols = env.Colliders
+    local num = cols.GetArrayNum and (tonumber(cols:GetArrayNum()) or 0) or 0
+    if num <= 0 then
+        return nil, nil, "empty"
+    end
+
+    local stWallKey = tostring(station:GetAddress())
+    local cachedWalls = CachedStationWallsByKey[stWallKey]
+    if cachedWalls and cachedWalls.total == num and cachedWalls.walls then
+        return nil, cachedWalls, "cached"
+    end
+
+    local refCid1 = nil
+    pcall(function() refCid1 = tonumber(cols[1].ColliderID) end)
+
+    -- Strategy A: 7 static struct properties on /Script/MainSequence.CharacterCollider (zero heap offset props!)
+    if TryEnsureStructColliderProps(cols, refCid1) then
+        local function readColliderBoxStruct(i, c)
+            local elem = c or cols[i]
+            if not elem then return nil end
+            local okB, x1, y1, z1, x2, y2, z2 = pcall(function()
+                local bz1 = tonumber(elem.EqolColMinZ)
+                local bz2 = tonumber(elem.EqolColMaxZ)
+                if not (bz1 and bz2 and bz2 > bz1) then return nil end
+                return tonumber(elem.EqolColMinX), tonumber(elem.EqolColMinY), bz1,
+                       tonumber(elem.EqolColMaxX), tonumber(elem.EqolColMaxY), bz2
+            end)
+            if okB and x1 and y1 and z1 and x2 and y2 and z2 then
+                return x1, y1, z1, x2, y2, z2
+            end
+            return nil
+        end
+        return {
+            stWallKey = stWallKey,
+            cols = cols,
+            num = num,
+            idx = 1,
+            readBox = readColliderBoxStruct,
+            rawBoxes = {},
+            maxAbs = 0.0,
+        }, nil, "ok"
+    end
+
+    -- Strategy B: Strictly native C++ (/Script/) singleton/container anchor (NEVER /Game/ Blueprint classes,
+    -- which crash in UStruct::DestroyChildPropertiesAndResetPropertyLinks -> FMallocBinned2::Free on Quit-to-Menu!)
+    local dataAddr = cols.GetArrayDataAddress and cols:GetArrayDataAddress() or nil
+    if type(dataAddr) ~= "number" or dataAddr == 0 then
+        return nil, nil, "no_data_addr"
+    end
+    if type(RegisterCustomProperty) ~= "function" or type(PropertyTypes) ~= "table" then
+        return nil, nil, "no_custom_prop"
+    end
+
+    local COLLIDER_STRIDE = 28
+    local maxByteAddr = dataAddr + num * COLLIDER_STRIDE
+
+    local function recordNativeAnchor(obj)
+        if not Core.IsValidObj(obj) then return nil end
+        local addr = obj:GetAddress()
+        if type(addr) ~= "number" then return nil end
+        if CachedWallAnchors[addr] ~= nil then
+            return CachedWallAnchors[addr] or nil
+        end
+        local okC, cls = pcall(function() return obj:GetClass() end)
+        if not okC or not Core.IsValidObj(cls) then return nil end
+        local okF, full = pcall(function() return cls:GetFullName() end)
+        if not okF or type(full) ~= "string" then return nil end
+        local cp = full:match("^%S+ (.+)$") or full
+        if cp and cp:sub(1, 8) == "/Script/" and ALLOWED_NATIVE_WALL_ANCHOR_CLASSES[cp] then
+            local entry = { obj = obj, addr = addr, clsPath = cp }
+            CachedWallAnchors[addr] = entry
+            return entry
+        end
+        CachedWallAnchors[addr] = false
+        return nil
+    end
+
+    local function fitsRange(entry)
+        if not entry or not Core.IsValidObj(entry.obj) then return false end
+        local dMin = dataAddr - entry.addr
+        local dMax = maxByteAddr - entry.addr
+        return dMin >= 0 and dMax >= 0 and dMax <= 0x7FFFFFFF
+    end
+
+    local anchor = nil
+    for _, cand in ipairs({ env, station }) do
+        local e = recordNativeAnchor(cand)
+        if fitsRange(e) then anchor = e break end
+    end
+    if not anchor then
+        for _, e in pairs(CachedWallAnchors) do
+            if e and fitsRange(e) then anchor = e break end
+        end
+    end
+    if not anchor then
+        for _, singletonCls in ipairs({ "GameInstance", "LocalPlayer", "GameViewportClient" }) do
+            local okF, obj = pcall(FindFirstOf, singletonCls)
+            if okF and Core.IsValidObj(obj) then
+                local e = recordNativeAnchor(obj)
+                if fitsRange(e) then anchor = e break end
+            end
+        end
+    end
+    if not anchor then
+        local okS, stList = pcall(FindAllOf, "StationObject")
+        if okS and stList then
+            for i = 1, #stList do
+                local e = recordNativeAnchor(stList[i])
+                if fitsRange(e) then anchor = e break end
+            end
+        end
+    end
+    if not anchor then
+        return nil, nil, "no_anchor"
+    end
+
+    local function readIntAt(absAddr)
+        local off = absAddr - anchor.addr
+        local key = anchor.clsPath .. ":" .. tostring(off)
+        local pName = CachedWallPropNames[key]
+        if not pName then
+            if CachedWallPropCount >= MAX_WALL_CUSTOM_PROPS then
+                return nil
+            end
+            pName = string.format("EqolW_%X_%X", anchor.addr, off)
+            local okReg = pcall(RegisterCustomProperty, {
+                Name = pName,
+                Type = PropertyTypes.IntProperty,
+                BelongsToClass = anchor.clsPath,
+                OffsetInternal = off,
+            })
+            if not okReg then return nil end
+            CachedWallPropNames[key] = pName
+            CachedWallPropCount = CachedWallPropCount + 1
+        end
+        local okV, v = pcall(function() return anchor.obj[pName] end)
+        return (okV and type(v) == "number") and v or nil
+    end
+
+    local rawCid1 = readIntAt(dataAddr + 0x18)
+    if refCid1 ~= nil and rawCid1 ~= refCid1 then
+        return nil, nil, string.format("cid_mismatch(%s!=%s)", tostring(rawCid1), tostring(refCid1))
+    end
+
+    local function readColliderBoxOffset(i)
+        local elemAddr = dataAddr + (i - 1) * COLLIDER_STRIDE
+        local z1 = readIntAt(elemAddr + 0x08)
+        local z2 = readIntAt(elemAddr + 0x14)
+        if not (z1 and z2 and z2 > z1) then return nil end
+        local x1 = readIntAt(elemAddr + 0x00)
+        local y1 = readIntAt(elemAddr + 0x04)
+        local x2 = readIntAt(elemAddr + 0x0C)
+        local y2 = readIntAt(elemAddr + 0x10)
+        if x1 and y1 and x2 and y2 then
+            return x1, y1, z1, x2, y2, z2
+        end
+        return nil
+    end
+
+    return {
+        stWallKey = stWallKey,
+        cols = cols,
+        num = num,
+        idx = 1,
+        readBox = readColliderBoxOffset,
+        rawBoxes = {},
+        maxAbs = 0.0,
+    }, nil, "ok"
+end
 local CachedMachineCatByCls = {}   -- clsAddr -> string
 local CachedMachineDispByCls = {}  -- clsAddr -> string
 local CachedHideByCls = {}         -- clsAddr -> bool
@@ -1374,14 +1611,11 @@ function StationData.BuildStationFloorMap(station, walkFrame, playerX, playerY, 
     local wallDiagStatus = "none"
     local wallSamples = {}
     if Core.IsValidObj(station) and #floors > 0 then
-        local stWallKey = tostring(station:GetAddress())
-        local cachedWalls = CachedStationWallsByKey[stWallKey]
-        if cachedWalls and cachedWalls.time and (now - cachedWalls.time) >= 300.0 then
-            cachedWalls = nil
-            CachedStationWallsByKey[stWallKey] = nil
-        end
+        local reader, cachedWalls, initStatus = OpenStationWallColliderReader(station)
+        wallDiagStatus = initStatus or "none"
 
-        if not cachedWalls then
+        if not cachedWalls and reader then
+            wallDiagTotal = reader.num
             local machineIdSet = {}
             for _, m in ipairs(allMachines) do
                 if Core.IsValidObj(m) then
@@ -1394,168 +1628,37 @@ function StationData.BuildStationFloorMap(station, walkFrame, playerX, playerY, 
 
             local extractedWalls = {}
             pcall(function()
-                local env = nil
-                if station.GetCollisionEnv then env = station:GetCollisionEnv() end
-                if not Core.IsValidObj(env) then env = station.CollisionEnv end
-                if not Core.IsValidObj(env) or not env.Colliders then
-                    wallDiagStatus = "no_env"
-                    return
-                end
-                local cols = env.Colliders
-                local num = cols.GetArrayNum and (tonumber(cols:GetArrayNum()) or 0) or 0
-                wallDiagTotal = num
-                if num <= 0 then
-                    wallDiagStatus = "empty"
-                    return
-                end
-
-                local dataAddr = cols.GetArrayDataAddress and cols:GetArrayDataAddress() or nil
-                if type(dataAddr) ~= "number" or dataAddr == 0 then
-                    wallDiagStatus = "no_data_addr"
-                    return
-                end
-                if type(RegisterCustomProperty) ~= "function" or type(PropertyTypes) ~= "table" then
-                    wallDiagStatus = "no_custom_prop"
-                    return
-                end
-
-                local COLLIDER_STRIDE = 28
-                local maxByteAddr = dataAddr + num * COLLIDER_STRIDE
-                local function getClsPath(obj)
-                    local okC, cls = pcall(function() return obj:GetClass() end)
-                    if not okC or not Core.IsValidObj(cls) then return nil end
-                    local okF, full = pcall(function() return cls:GetFullName() end)
-                    if not okF or type(full) ~= "string" then return nil end
-                    return full:match("^%S+ (.+)$") or full
-                end
-                local DISALLOWED_WALL_ANCHOR_CLASSES = {
-                    ["/Script/CoreUObject.Object"] = true,
-                    ["/Script/Engine.Actor"] = true,
-                    ["/Script/Engine.ActorComponent"] = true,
-                }
-                local function recordAnchor(obj)
-                    if not Core.IsValidObj(obj) then return nil end
-                    local addr = obj:GetAddress()
-                    if type(addr) ~= "number" then return nil end
-                    if CachedWallAnchors[addr] then return CachedWallAnchors[addr] end
-                    local cp = getClsPath(obj)
-                    if cp and not DISALLOWED_WALL_ANCHOR_CLASSES[cp] then
-                        CachedWallAnchors[addr] = { obj = obj, addr = addr, clsPath = cp }
-                        return CachedWallAnchors[addr]
-                    end
-                    return nil
-                end
-                local function fitsRange(entry)
-                    if not entry or not Core.IsValidObj(entry.obj) then return false end
-                    local dMin = dataAddr - entry.addr
-                    local dMax = maxByteAddr - entry.addr
-                    return dMin >= 0 and dMax >= 0 and dMax <= 0x7FFFFFFF
-                end
-
-                local anchor = nil
-                for _, cand in ipairs({ env, station }) do
-                    local e = recordAnchor(cand)
-                    if fitsRange(e) then anchor = e break end
-                end
-                if not anchor then
-                    for _, e in pairs(CachedWallAnchors) do
-                        if fitsRange(e) then anchor = e break end
-                    end
-                end
-                if not anchor then
-                    -- Never fall back to FindAllOf("Object") or FindAllOf("Actor"): enumerating all engine
-                    -- UObjects freezes the game thread and risks polluting core engine UClasses with custom properties.
-                    for _, searchCls in ipairs({
-                        "GameInstance", "LocalPlayer", "GameViewportClient", "PlayerController",
-                        "World", "Level", "DMSObject", "StationObject", "MachineObject", "UserWidget",
-                    }) do
-                        local okA, list = pcall(FindAllOf, searchCls)
-                        if okA and list then
-                            for _, obj in ipairs(list) do
-                                if Core.IsValidObj(obj) then
-                                    local a = obj:GetAddress()
-                                    if type(a) == "number" and (dataAddr - a) >= 0 and (maxByteAddr - a) <= 0x7FFFFFFF then
-                                        local e = recordAnchor(obj)
-                                        if fitsRange(e) then anchor = e break end
-                                    end
-                                end
-                            end
-                        end
-                        if anchor then break end
-                    end
-                end
-                if not anchor then
-                    wallDiagStatus = "no_anchor"
-                    return
-                end
-
-                local function readIntAt(absAddr)
-                    local off = absAddr - anchor.addr
-                    local key = anchor.clsPath .. ":" .. tostring(off)
-                    local pName = CachedWallPropNames[key]
-                    if not pName then
-                        pName = string.format("EqolW_%X_%X", anchor.addr, off)
-                        local okReg = pcall(RegisterCustomProperty, {
-                            Name = pName,
-                            Type = PropertyTypes.IntProperty,
-                            BelongsToClass = anchor.clsPath,
-                            OffsetInternal = off,
-                        })
-                        if not okReg then return nil end
-                        CachedWallPropNames[key] = pName
-                    end
-                    local okV, v = pcall(function() return anchor.obj[pName] end)
-                    return (okV and type(v) == "number") and v or nil
-                end
-
-                -- Verify stride/offset alignment on element 1 against reflected ColliderID
-                local refCid1 = nil
-                pcall(function() refCid1 = tonumber(cols[1].ColliderID) end)
-                local rawCid1 = readIntAt(dataAddr + 0x18)
-                if refCid1 ~= nil and rawCid1 ~= refCid1 then
-                    wallDiagStatus = string.format("cid_mismatch(%s!=%s)", tostring(rawCid1), tostring(refCid1))
-                    return
-                end
-
-                local rawBoxes = {}
-                local maxAbs = 0.0
-                for i = 1, num do
-                    local c = cols[i]
+                for i = 1, reader.num do
+                    local c = reader.cols[i]
                     local cid = nil
                     if c then pcall(function() cid = tonumber(c.ColliderID) end) end
                     if not (cid and machineIdSet[cid]) then
-                        local elemAddr = dataAddr + (i - 1) * COLLIDER_STRIDE
-                        local z1 = readIntAt(elemAddr + 0x08)
-                        local z2 = readIntAt(elemAddr + 0x14)
-                        if z1 and z2 and z2 > z1 then
-                            local x1 = readIntAt(elemAddr + 0x00)
-                            local y1 = readIntAt(elemAddr + 0x04)
-                            local x2 = readIntAt(elemAddr + 0x0C)
-                            local y2 = readIntAt(elemAddr + 0x10)
-                            if x1 and y1 and x2 and y2 and x1 < 999000000 and x2 > -999000000 and x2 > x1 and y2 > y1 then
-                                local aMax = math.max(math.abs(x1), math.abs(x2), math.abs(y1), math.abs(y2))
-                                if aMax > maxAbs then maxAbs = aMax end
-                                table.insert(rawBoxes, { x1 = x1, y1 = y1, z1 = z1, x2 = x2, y2 = y2, z2 = z2 })
-                            end
+                        local x1, y1, z1, x2, y2, z2 = reader.readBox(i, c)
+                        if x1 and y1 and z1 and x2 and y2 and z2
+                            and x1 < 999000000 and x2 > -999000000 and x2 > x1 and y2 > y1
+                        then
+                            local aMax = math.max(math.abs(x1), math.abs(x2), math.abs(y1), math.abs(y2))
+                            if aMax > reader.maxAbs then reader.maxAbs = aMax end
+                            reader.rawBoxes[#reader.rawBoxes + 1] = { x1 = x1, y1 = y1, z1 = z1, x2 = x2, y2 = y2, z2 = z2 }
                         end
                     end
                 end
 
                 local scale = 1.0
-                if maxAbs > 1000000.0 then
+                if reader.maxAbs > 1000000.0 then
                     scale = 1.0 / 65536.0
-                    if (maxAbs * scale) < 260.0 then
+                    if (reader.maxAbs * scale) < 260.0 then
                         scale = scale * 100.0
                     end
-                elseif maxAbs > 100000.0 then
+                elseif reader.maxAbs > 100000.0 then
                     scale = 0.1
-                elseif maxAbs > 0.0 and maxAbs < 260.0 then
+                elseif reader.maxAbs > 0.0 and reader.maxAbs < 260.0 then
                     scale = 50.0
                 end
                 wallDiagScale = scale
                 wallDiagStatus = "ok"
 
-                for _, rb in ipairs(rawBoxes) do
+                for _, rb in ipairs(reader.rawBoxes) do
                     local minX, maxX = rb.x1 * scale, rb.x2 * scale
                     local minY, maxY = rb.y1 * scale, rb.y2 * scale
                     local minZ, maxZ = rb.z1 * scale, rb.z2 * scale
@@ -1580,103 +1683,33 @@ function StationData.BuildStationFloorMap(station, walkFrame, playerX, playerY, 
                 end
             end)
 
-            -- Merge collinear touching/overlapping wall segments on the same Z-band in O(N log N)
-            local function mergeWallList(list)
-                local eps = 8.0
-                local function mergeAxis(items, axis)
-                    if #items <= 1 then return items end
-                    local out = {}
-                    local function bandKey(v) return math.floor(v / eps + 0.5) end
-                    if axis == "X" then
-                        table.sort(items, function(a, b)
-                            local ay1, by1 = bandKey(a.minY), bandKey(b.minY)
-                            if ay1 ~= by1 then return ay1 < by1 end
-                            local ay2, by2 = bandKey(a.maxY), bandKey(b.maxY)
-                            if ay2 ~= by2 then return ay2 < by2 end
-                            if a.minZ ~= b.minZ then return a.minZ < b.minZ end
-                            return a.minX < b.minX
-                        end)
-                    else
-                        table.sort(items, function(a, b)
-                            local ax1, bx1 = bandKey(a.minX), bandKey(b.minX)
-                            if ax1 ~= bx1 then return ax1 < bx1 end
-                            local ax2, bx2 = bandKey(a.maxX), bandKey(b.maxX)
-                            if ax2 ~= bx2 then return ax2 < bx2 end
-                            if a.minZ ~= b.minZ then return a.minZ < b.minZ end
-                            return a.minY < b.minY
-                        end)
-                    end
-                    -- Keep a small active tail of recent segments in the same band (handles multi-Z floors)
-                    for i = 1, #items do
-                        local b = items[i]
-                        local mergedInto = nil
-                        for k = #out, math.max(1, #out - 8), -1 do
-                            local a = out[k]
-                            local zOverlap = (a.minZ <= b.maxZ - 40.0 and b.minZ <= a.maxZ - 40.0)
-                            if zOverlap then
-                                if axis == "X" then
-                                    if math.abs(a.minY - b.minY) <= eps and math.abs(a.maxY - b.maxY) <= eps
-                                        and a.minX <= b.maxX + eps and b.minX <= a.maxX + eps
-                                    then
-                                        mergedInto = a
-                                        break
-                                    end
-                                else
-                                    if math.abs(a.minX - b.minX) <= eps and math.abs(a.maxX - b.maxX) <= eps
-                                        and a.minY <= b.maxY + eps and b.minY <= a.maxY + eps
-                                    then
-                                        mergedInto = a
-                                        break
-                                    end
-                                end
-                            end
-                        end
-                        if mergedInto then
-                            mergedInto.minX = math.min(mergedInto.minX, b.minX)
-                            mergedInto.maxX = math.max(mergedInto.maxX, b.maxX)
-                            mergedInto.minY = math.min(mergedInto.minY, b.minY)
-                            mergedInto.maxY = math.max(mergedInto.maxY, b.maxY)
-                            mergedInto.minZ = math.min(mergedInto.minZ, b.minZ)
-                            mergedInto.maxZ = math.max(mergedInto.maxZ, b.maxZ)
-                            mergedInto.cx = (mergedInto.minX + mergedInto.maxX) * 0.5
-                            mergedInto.cy = (mergedInto.minY + mergedInto.maxY) * 0.5
-                            mergedInto.ex = (mergedInto.maxX - mergedInto.minX) * 0.5
-                            mergedInto.ey = (mergedInto.maxY - mergedInto.minY) * 0.5
-                        else
-                            out[#out + 1] = b
-                        end
-                    end
-                    return out
-                end
-                local res = mergeAxis(mergeAxis(list, "X"), "Y")
-                for i = 1, #list do list[i] = nil end
-                for i = 1, #res do list[i] = res[i] end
-            end
             if #extractedWalls > 1 then
-                mergeWallList(extractedWalls)
+                MergeWallList(extractedWalls)
             end
 
             cachedWalls = { total = wallDiagTotal, scale = wallDiagScale, status = wallDiagStatus, walls = extractedWalls, time = now }
-            CachedStationWallsByKey[stWallKey] = cachedWalls
-        else
+            CachedStationWallsByKey[reader.stWallKey] = cachedWalls
+        elseif cachedWalls then
             wallDiagTotal = cachedWalls.total or 0
             wallDiagScale = cachedWalls.scale or 1.0
             wallDiagStatus = "cached"
         end
 
-        for _, wb in ipairs(cachedWalls.walls) do
-            local matchedAny = false
-            for _, fl in ipairs(floors) do
-                if wb.minZ <= (fl.z + 200.0) and wb.maxZ >= (fl.z + 50.0) then
-                    table.insert(fl.walls, wb)
-                    matchedAny = true
+        if cachedWalls and cachedWalls.walls then
+            for _, wb in ipairs(cachedWalls.walls) do
+                local matchedAny = false
+                for _, fl in ipairs(floors) do
+                    if wb.minZ <= (fl.z + 200.0) and wb.maxZ >= (fl.z + 50.0) then
+                        table.insert(fl.walls, wb)
+                        matchedAny = true
+                    end
                 end
-            end
-            if matchedAny then
-                wallDiagKept = wallDiagKept + 1
-                if #wallSamples < 6 then
-                    table.insert(wallSamples, string.format("(%.0f..%.0f,%.0f..%.0f,z=%.0f..%.0f)",
-                        wb.minX, wb.maxX, wb.minY, wb.maxY, wb.minZ, wb.maxZ))
+                if matchedAny then
+                    wallDiagKept = wallDiagKept + 1
+                    if #wallSamples < 6 then
+                        table.insert(wallSamples, string.format("(%.0f..%.0f,%.0f..%.0f,z=%.0f..%.0f)",
+                            wb.minX, wb.maxX, wb.minY, wb.maxY, wb.minZ, wb.maxZ))
+                    end
                 end
             end
         end
@@ -1976,9 +2009,8 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
 
     local function initWallExtraction()
         if not Core.IsValidObj(station) or #floors == 0 then return nil end
-        local stWallKey = tostring(station:GetAddress())
-        local cachedWalls = CachedStationWallsByKey[stWallKey]
-        if cachedWalls and cachedWalls.time and (os.clock() - cachedWalls.time) < 300.0 then
+        local reader, cachedWalls = OpenStationWallColliderReader(station)
+        if cachedWalls and cachedWalls.walls then
             for _, wb in ipairs(cachedWalls.walls) do
                 for _, fl in ipairs(floors) do
                     if wb.minZ <= (fl.z + 200.0) and wb.maxZ >= (fl.z + 50.0) then
@@ -1988,116 +2020,7 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
             end
             return nil
         end
-
-        local env = nil
-        pcall(function()
-            if station.GetCollisionEnv then env = station:GetCollisionEnv() end
-            if not Core.IsValidObj(env) then env = station.CollisionEnv end
-        end)
-        if not Core.IsValidObj(env) or not env.Colliders then return nil end
-        local cols = env.Colliders
-        local num = cols.GetArrayNum and (tonumber(cols:GetArrayNum()) or 0) or 0
-        if num <= 0 then return nil end
-        local dataAddr = cols.GetArrayDataAddress and cols:GetArrayDataAddress() or nil
-        if type(dataAddr) ~= "number" or dataAddr == 0 then return nil end
-        if type(RegisterCustomProperty) ~= "function" or type(PropertyTypes) ~= "table" then return nil end
-
-        local COLLIDER_STRIDE = 28
-        local maxByteAddr = dataAddr + num * COLLIDER_STRIDE
-        local DISALLOWED = {
-            ["/Script/CoreUObject.Object"] = true,
-            ["/Script/Engine.Actor"] = true,
-            ["/Script/Engine.ActorComponent"] = true,
-        }
-        local function recordAnchor(obj)
-            if not Core.IsValidObj(obj) then return nil end
-            local addr = obj:GetAddress()
-            if type(addr) ~= "number" then return nil end
-            if CachedWallAnchors[addr] then return CachedWallAnchors[addr] end
-            local okC, cls = pcall(function() return obj:GetClass() end)
-            if not okC or not Core.IsValidObj(cls) then return nil end
-            local okF, full = pcall(function() return cls:GetFullName() end)
-            if not okF or type(full) ~= "string" then return nil end
-            local cp = full:match("^%S+ (.+)$") or full
-            if cp and not DISALLOWED[cp] then
-                CachedWallAnchors[addr] = { obj = obj, addr = addr, clsPath = cp }
-                return CachedWallAnchors[addr]
-            end
-            return nil
-        end
-        local function fitsRange(e)
-            if not e or not Core.IsValidObj(e.obj) then return false end
-            local dMin = dataAddr - e.addr
-            local dMax = maxByteAddr - e.addr
-            return dMin >= 0 and dMax >= 0 and dMax <= 0x7FFFFFFF
-        end
-        local anchor = nil
-        for _, cand in ipairs({ env, station }) do
-            local e = recordAnchor(cand)
-            if fitsRange(e) then anchor = e break end
-        end
-        if not anchor then
-            for _, e in pairs(CachedWallAnchors) do
-                if fitsRange(e) then anchor = e break end
-            end
-        end
-        if not anchor then
-            for _, searchCls in ipairs({
-                "GameInstance", "LocalPlayer", "GameViewportClient", "PlayerController",
-                "World", "Level", "DMSObject", "StationObject", "MachineObject", "UserWidget",
-            }) do
-                local okA, list = pcall(FindAllOf, searchCls)
-                if okA and list then
-                    for _, obj in ipairs(list) do
-                        if Core.IsValidObj(obj) then
-                            local a = obj:GetAddress()
-                            if type(a) == "number" and (dataAddr - a) >= 0 and (maxByteAddr - a) <= 0x7FFFFFFF then
-                                local e = recordAnchor(obj)
-                                if fitsRange(e) then anchor = e break end
-                            end
-                        end
-                    end
-                end
-                if anchor then break end
-            end
-        end
-        if not anchor then return nil end
-
-        local function readIntAt(absAddr)
-            local off = absAddr - anchor.addr
-            local key = anchor.clsPath .. ":" .. tostring(off)
-            local pName = CachedWallPropNames[key]
-            if not pName then
-                pName = string.format("EqolW_%X_%X", anchor.addr, off)
-                local okReg = pcall(RegisterCustomProperty, {
-                    Name = pName,
-                    Type = PropertyTypes.IntProperty,
-                    BelongsToClass = anchor.clsPath,
-                    OffsetInternal = off,
-                })
-                if not okReg then return nil end
-                CachedWallPropNames[key] = pName
-            end
-            local okV, v = pcall(function() return anchor.obj[pName] end)
-            return (okV and type(v) == "number") and v or nil
-        end
-
-        local refCid1 = nil
-        pcall(function() refCid1 = tonumber(cols[1].ColliderID) end)
-        local rawCid1 = readIntAt(dataAddr + 0x18)
-        if refCid1 ~= nil and rawCid1 ~= refCid1 then return nil end
-
-        return {
-            stWallKey = stWallKey,
-            cols = cols,
-            num = num,
-            idx = 1,
-            dataAddr = dataAddr,
-            stride = COLLIDER_STRIDE,
-            readIntAt = readIntAt,
-            rawBoxes = {},
-            maxAbs = 0.0,
-        }
+        return reader
     end
 
     local function finishAsyncBuild()
@@ -2315,19 +2238,13 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
                 local cid = nil
                 if c then pcall(function() cid = tonumber(c.ColliderID) end) end
                 if not (cid and machineIdSet[cid]) then
-                    local elemAddr = ws.dataAddr + (i - 1) * ws.stride
-                    local z1 = ws.readIntAt(elemAddr + 0x08)
-                    local z2 = ws.readIntAt(elemAddr + 0x14)
-                    if z1 and z2 and z2 > z1 then
-                        local x1 = ws.readIntAt(elemAddr + 0x00)
-                        local y1 = ws.readIntAt(elemAddr + 0x04)
-                        local x2 = ws.readIntAt(elemAddr + 0x0C)
-                        local y2 = ws.readIntAt(elemAddr + 0x10)
-                        if x1 and y1 and x2 and y2 and x1 < 999000000 and x2 > -999000000 and x2 > x1 and y2 > y1 then
-                            local aMax = math.max(math.abs(x1), math.abs(x2), math.abs(y1), math.abs(y2))
-                            if aMax > ws.maxAbs then ws.maxAbs = aMax end
-                            ws.rawBoxes[#ws.rawBoxes + 1] = { x1 = x1, y1 = y1, z1 = z1, x2 = x2, y2 = y2, z2 = z2 }
-                        end
+                    local x1, y1, z1, x2, y2, z2 = ws.readBox(i, c)
+                    if x1 and y1 and z1 and x2 and y2 and z2
+                        and x1 < 999000000 and x2 > -999000000 and x2 > x1 and y2 > y1
+                    then
+                        local aMax = math.max(math.abs(x1), math.abs(x2), math.abs(y1), math.abs(y2))
+                        if aMax > ws.maxAbs then ws.maxAbs = aMax end
+                        ws.rawBoxes[#ws.rawBoxes + 1] = { x1 = x1, y1 = y1, z1 = z1, x2 = x2, y2 = y2, z2 = z2 }
                     end
                 end
             end

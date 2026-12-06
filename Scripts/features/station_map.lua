@@ -131,7 +131,16 @@ local function AddBorderFast(outer, canvas, x, y, w, h, col, zOrder)
 end
 
 local function IsMapOpen()
-    return MapWinVisible and Core.IsValidObj(ActiveMapWin)
+    if not (MapWinVisible and Core.IsValidObj(ActiveMapWin)) then
+        return false
+    end
+    if Perf.MapOpenWorldAddr ~= nil and Perf.GetCurrentWorldAddr then
+        local curW = Perf.GetCurrentWorldAddr()
+        if curW ~= nil and curW ~= Perf.MapOpenWorldAddr then
+            return false
+        end
+    end
+    return true
 end
 
 local CurrentStation = nil
@@ -419,6 +428,7 @@ local function GetCurrentWorldAddr()
     end
     return nil
 end
+Perf.GetCurrentWorldAddr = GetCurrentWorldAddr
 
 local function SafeFNameStr(obj)
     if not Core.IsValidObj(obj) then return nil end
@@ -6697,10 +6707,13 @@ local function SetStationMapCursorMode(pc, win, active)
     end
 end
 
-local function DestroyStationMap()
+local function DestroyStationMap(preserveSessionEdits)
     local wasVisible = MapWinVisible
     CanvasRenderGen = CanvasRenderGen + 1
     MachineRenderGen = MachineRenderGen + 1
+    Perf.SelRenderGen = (Perf.SelRenderGen or 0) + 1
+    Perf.SelOnlyGen = (Perf.SelOnlyGen or 0) + 1
+    Perf.GhostPreviewGen = (Perf.GhostPreviewGen or 0) + 1
     OnViewportChangedStatic = nil
     OnViewportChangedMachines = nil
     SyncFloorMachinesIncremental = nil
@@ -6709,25 +6722,44 @@ local function DestroyStationMap()
     RenderedMachineWidgets = {}
     PlayerMarkerWidgets = {}
     SelectedMachines = {}
-    PendingGhosts = {}
-    PendingDeletes = {}
     SelectedGhosts = {}
-    ApplyInProgress = false
+    if not preserveSessionEdits then
+        PendingGhosts = {}
+        PendingDeletes = {}
+        ApplyInProgress = false
+    end
     CurrentStation = nil
     CurrentWalkFrame = nil
+    CurrentFrameXform = nil
     CurrentFloors = {}
     GhostPreviewSig = nil
     MapWinVisible = false
     MapWinInViewport = false
+    Perf.MapOpenWorldAddr = nil
     InteractionMode = "Select"
     PendingBuildable = nil
     WaitingForBuildMenuSelection = false
     Perf.DestroyActiveRT()
+    if MapUI then
+        pcall(function()
+            if Core.IsValidObj(MapUI.MapInvBox) and MapUI.MapInvBox.SetCanCache then MapUI.MapInvBox:SetCanCache(false) end
+            if Core.IsValidObj(MapUI.MachineInvBox) and MapUI.MachineInvBox.SetCanCache then MapUI.MachineInvBox:SetCanCache(false) end
+            if Core.IsValidObj(MapUI.MachineCanvas) then MapUI.MachineCanvas:ClearChildren() end
+            if Core.IsValidObj(MapUI.MapCanvas) then MapUI.MapCanvas:ClearChildren() end
+            if Core.IsValidObj(MapUI.SelectionCanvas) then MapUI.SelectionCanvas:ClearChildren() end
+            if Core.IsValidObj(MapUI.GhostPreviewCanvas) then MapUI.GhostPreviewCanvas:ClearChildren() end
+            if Core.IsValidObj(MapUI.IconCanvas) then MapUI.IconCanvas:ClearChildren() end
+            if Core.IsValidObj(MapUI.OverlayCanvas) then MapUI.OverlayCanvas:ClearChildren() end
+        end)
+    end
     RenderedMachines = {}
     RenderedConveyors = {}
     RenderedPorts = {}
     Perf.MachineGrid = {}
     Perf.PortGrid = {}
+    Perf.SelHighlightWidgets = nil
+    Perf.GhostWidgetsById = nil
+    Perf.DeleteWidgetsByAddr = nil
     RenderedGridLines = {}
     Perf.LastIconCanvasVisible = nil
     LastGridTier = nil
@@ -6758,6 +6790,7 @@ end
 CloseStationMap = function()
     local wasVisible = MapWinVisible
     MapWinVisible = false
+    MapWinInViewport = false
     InteractionMode = "Select"
     PendingBuildable = nil
     WaitingForBuildMenuSelection = false
@@ -6785,8 +6818,14 @@ CloseStationMap = function()
             end
         end)
     end
+    -- Detach ActiveMapWin from UGameViewportClient on close so rooted viewport widgets NEVER hold
+    -- a UPROPERTY reference chain (ActiveMapWin -> UImage.Brush.ResourceObject -> UTextureRenderTarget2D -> OldWorld)
+    -- across UEngine::LoadMap when quitting to the Main Menu!
     if Core.IsValidObj(ActiveMapWin) then
-        pcall(function() ActiveMapWin:SetVisibility(1) end) -- Collapsed (keeps UMG tree cached for instant re-open)
+        pcall(function()
+            ActiveMapWin:SetVisibility(1)
+            ActiveMapWin:RemoveFromParent()
+        end)
     end
     if wasVisible then
         SetStationMapCursorMode(Core.GetLocalPlayerController(), nil, false)
@@ -6848,14 +6887,18 @@ local function OpenStationMap()
         return
     end
 
-    -- Fast path: reuse hidden Station Map window for the same station (instant <5ms re-open)
-    if MapWinInViewport and Core.IsValidObj(ActiveMapWin) and MapUI and Core.IsValidObj(CurrentStation) and Core.IsValidObj(station)
+    -- Fast path: reuse detached Station Map window if neither it nor its RTs were GC'd while closed
+    local rtStillValid = (not Perf.ActiveRT) or (not Perf.ActiveRT.AreRenderTargetsValid) or Perf.ActiveRT.AreRenderTargetsValid()
+    if Core.IsValidObj(ActiveMapWin) and MapUI and Core.IsValidObj(MapUI.MapBg) and rtStillValid
+        and Core.IsValidObj(CurrentStation) and Core.IsValidObj(station)
         and CurrentStation:GetAddress() == station:GetAddress()
     then
         local tFast = os.clock()
+        Perf.MapOpenWorldAddr = GetCurrentWorldAddr()
         MapWinVisible = true
+        MapWinInViewport = true
         pcall(function()
-            if ActiveMapWin.IsInViewport and not ActiveMapWin:IsInViewport() then
+            if not ActiveMapWin.IsInViewport or not ActiveMapWin:IsInViewport() then
                 ActiveMapWin:AddToViewport(200)
             end
             ActiveMapWin:SetVisibility(0)
@@ -6887,8 +6930,8 @@ local function OpenStationMap()
         return
     end
 
-    if Core.IsValidObj(ActiveMapWin) then
-        DestroyStationMap()
+    if ActiveMapWin ~= nil or MapUI ~= nil or Perf.ActiveRT ~= nil then
+        DestroyStationMap(true)
     end
 
     local isPlainRoot = false
@@ -6904,6 +6947,7 @@ local function OpenStationMap()
     end
 
     ActiveMapWin = win
+    Perf.MapOpenWorldAddr = GetCurrentWorldAddr()
     MapWinVisible = true
     MapWinInViewport = true
     local outer = Core.GetWidgetOuter(win)
@@ -7859,10 +7903,25 @@ Feature.WatchWidgets = {
     WBP_CharacterHUD_C = function(hud)
         Perf.HudIndicator.EnsureForHud(hud)
     end,
+    WBP_PauseMenu_C = function()
+        -- Proactively release any cached world-owned RenderTargets BEFORE the player can click
+        -- "Quit to Main Menu" (preserving session PendingGhosts/PendingDeletes if resuming).
+        if not IsMapOpen() and (ActiveMapWin ~= nil or Perf.ActiveRT ~= nil) then
+            DestroyStationMap(true)
+        end
+    end,
+    WBP_MainMenu_C = function()
+        DestroyStationMap(false)
+        StationData.InvalidateCaches()
+        if Perf.RT and Perf.RT.ResetCaches then Perf.RT.ResetCaches() end
+    end,
 }
 
 function Feature.Init()
     LastWorldAddr = GetCurrentWorldAddr()
+    if Core.RegisterModalWithoutTextInput then
+        Core.RegisterModalWithoutTextInput(IsMapOpen)
+    end
     Core.RegisterConfigurableKeybind({
         ConfigKey   = "StationMapKey",
         DefaultKey  = "N",
@@ -7904,47 +7963,29 @@ function Feature.OnToggle(enabled)
     end
 end
 
-function Perf.SchedulePrewarm(delayMs, retriesLeft)
-    local curWorld = GetCurrentWorldAddr()
-    if curWorld == nil or PrewarmScheduledForWorld == curWorld then return end
-    PrewarmScheduledForWorld = curWorld
-    local myWorld = curWorld
-    local attempts = retriesLeft or 2
-
-    local function tryPrewarm()
-        if GetCurrentWorldAddr() ~= myWorld then return end
-        if not Core.IsFeatureEnabled("StationMap") or IsMapOpen() then return end
-        local pc = Core.GetLocalPlayerController()
-        if not Core.IsValidObj(pc) then
-            if attempts > 0 then
-                attempts = attempts - 1
-                ExecuteInGameThreadWithDelay(3500, tryPrewarm)
-            end
-            return
-        end
-        local inStation, walkFrame, station = StationData.IsPlayerInStation(pc)
-        if not Core.IsValidObj(station) then
-            if attempts > 0 then
-                attempts = attempts - 1
-                ExecuteInGameThreadWithDelay(4000, tryPrewarm)
-            end
-            return
-        end
-        local px, py, pz = 0.0, 0.0, 0.0
-        if Core.IsValidObj(pc.Pawn) then
-            local okL, loc = pcall(function() return pc.Pawn:K2_GetActorLocation() end)
-            if okL and loc then px, py, pz = loc.X or 0.0, loc.Y or 0.0, loc.Z or 0.0 end
-        end
-        local tStart = os.clock()
-        local _, _, _, _, _, _, isAsync = StationData.BuildStationFloorMapAsync(station, walkFrame, px, py, pz, function()
-            Core.Log(string.format("[StationMap] Background station prewarm finished in %.0fms", (os.clock() - tStart) * 1000.0))
-        end, 0.0015)
-        if isAsync then
-            Core.Log("[StationMap] Started quiet background station prewarm (1.5ms/frame)")
-        end
+local function ResetAllWorldCaches()
+    DestroyStationMap(false)
+    StationData.InvalidateCaches()
+    if Perf.RT and Perf.RT.ResetCaches then
+        Perf.RT.ResetCaches()
     end
-
-    ExecuteInGameThreadWithDelay(delayMs or 3500, tryPrewarm)
+    if Perf.HudIndicator and Perf.HudIndicator.PruneCaches then
+        Perf.HudIndicator.PruneCaches()
+    end
+    ResetSpriteCache()
+    CachedBorderCls = nil
+    CachedWidgetClasses = {}
+    CachedUserWidgetClasses = {}
+    CachedWblCDO = nil
+    CachedSlateLibCDO = nil
+    CachedWidgetLayoutLibCDO = nil
+    InputCmdSigCache = {}
+    DisassembleSigCache = nil
+    CachedBuildCmdLayout = nil
+    CachedAddBuildCmdLayout = nil
+    PendingGhosts = {}
+    PendingDeletes = {}
+    Clipboard = {}
 end
 
 function Feature.OnClientRestart()
@@ -7955,14 +7996,8 @@ function Feature.OnClientRestart()
     if curWorld == nil or curWorld ~= LastWorldAddr then
         LastWorldAddr = curWorld
         PrewarmScheduledForWorld = nil
-        if Core.IsValidObj(ActiveMapWin) then DestroyStationMap() end
-        ResetSpriteCache()
-        CachedUserWidgetClasses = {}
-        CachedWblCDO = nil
-        PendingGhosts = {}
-        Clipboard = {}
+        ResetAllWorldCaches()
     end
-    Perf.SchedulePrewarm(3500, 2)
 end
 
 function Feature.OnMapLoad()
@@ -7971,43 +8006,22 @@ function Feature.OnMapLoad()
     MouseIconSearched = {}
     LastWorldAddr = GetCurrentWorldAddr()
     PrewarmScheduledForWorld = nil
-    if Core.IsValidObj(ActiveMapWin) then DestroyStationMap() end
-    ResetSpriteCache()
-    CachedUserWidgetClasses = {}
-    CachedWblCDO = nil
-    PendingGhosts = {}
-    Clipboard = {}
-    -- Prewarm is scheduled once in OnClientRestart (avoid duplicate overlapping prewarm timers!)
+    ResetAllWorldCaches()
 end
 
 function Feature.PruneCaches()
+    if Perf.HudIndicator and Perf.HudIndicator.PruneCaches then
+        Perf.HudIndicator.PruneCaches()
+    end
     for addr, btn in pairs(MapHudInjected) do
         if not Core.IsValidObj(btn) then
             MapHudInjected[addr] = nil
         end
     end
-    if ActiveMapWin and not Core.IsValidObj(ActiveMapWin) then
-        local wasVisible = MapWinVisible
-        for _, entry in pairs(FloorIconButtons) do
-            if type(entry) == "table" and entry.btn then
-                Core.UnregisterWBPButtonClick(entry.btn)
-            else
-                Core.UnregisterWBPButtonClick(entry)
-            end
-        end
-        UnregisterButtonList(FloorRailButtons)
-        UnregisterButtonList(TrackedButtons)
-        FloorIconButtons = {}
-        FloorRailButtons = {}
-        TrackedButtons = {}
-        PlayerMarkerWidgets = {}
-        ActiveMapWin = nil
-        MapWinVisible = false
-        MapWinInViewport = false
-        MapUI = nil
-        if wasVisible then
-            SetStationMapCursorMode(Core.GetLocalPlayerController(), nil, false)
-        end
+    if (ActiveMapWin ~= nil and not Core.IsValidObj(ActiveMapWin))
+        or (MapUI ~= nil and not Core.IsValidObj(MapUI.Window))
+    then
+        DestroyStationMap(true)
     end
 end
 

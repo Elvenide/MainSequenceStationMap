@@ -1137,11 +1137,26 @@ function RT.CreateFloorRenderer(opts)
         return stats
     end
 
+    function inst.AreRenderTargetsValid()
+        if destroyed then return false end
+        for _, t in pairs(tiles) do
+            if t.hasRenderedOnce and (not Core.IsValidObj(t.rt) or not Core.IsValidObj(t.img)) then
+                return false
+            end
+        end
+        return true
+    end
+
     function inst.Destroy()
         destroyed = true
         for _, t in pairs(tiles) do
             if Core.IsValidObj(t.img) then
-                pcall(function() t.img:RemoveFromParent() end)
+                pcall(function()
+                    if t.img.SetBrushResourceObject then
+                        t.img:SetBrushResourceObject(nil)
+                    end
+                    t.img:RemoveFromParent()
+                end)
             end
             t.rt = nil
             t.img = nil
