@@ -41,13 +41,23 @@ local function safeGetArrayElem(arr, i)
     return arr[i]
 end
 
+local function getArrayLenImpl(arr)
+    local fn = arr.GetArrayNum
+    if type(fn) == "function" then
+        return fn(arr)
+    end
+    return #arr
+end
+
+local function getRawLenImpl(arr)
+    return #arr
+end
+
 function StationData.ForEachArray(arr, fn)
     if not arr then return end
-    local okLen, len = pcall(function()
-        return arr.GetArrayNum and arr:GetArrayNum() or #arr
-    end)
+    local okLen, len = pcall(getArrayLenImpl, arr)
     if not okLen or type(len) ~= "number" then
-        okLen, len = pcall(function() return #arr end)
+        okLen, len = pcall(getRawLenImpl, arr)
     end
     if okLen and type(len) == "number" then
         for i = 1, len do
@@ -115,37 +125,50 @@ end
 -- Player & Station Resolution
 --------------------------------------------------------------------------------
 
-function StationData.IsPlayerInStation(pc)
+local CachedStationByFrameAddr = {} -- frameAddr -> { station = StationObject|false, time = os.clock() }
+local CachedPlatformsByKey = {}     -- stationAddrStr -> { time = os.clock(), list = { ... } }
+local CachedSubobjIsModuleByCls = {} -- clsAddr -> boolean
+
+local function callGetFrame(po)
+    return po:GetFrame()
+end
+
+-- O(1) zero-scan check for whether the player is currently on foot inside any station/platform.
+function StationData.IsPlayerInStationFast(pc)
     pc = pc or Core.GetLocalPlayerController()
-    if not Core.IsValidObj(pc) then return false, nil, nil end
+    if not Core.IsValidObj(pc) then return false, nil end
 
     local playerObj = pc.PlayerObject
-    if not Core.IsValidObj(playerObj) then return false, nil, nil end
+    if not Core.IsValidObj(playerObj) then return false, nil end
 
-    -- Explicitly exclude when piloting a ship
     if Core.IsValidObj(playerObj.PilotedShip) then
-        return false, nil, nil
+        return false, nil
     end
 
-    local okFrame, walkFrame = pcall(function() return playerObj:GetFrame() end)
+    local okFrame, walkFrame = pcall(callGetFrame, playerObj)
     if not okFrame or not Core.IsValidObj(walkFrame) then
-        return false, nil, nil
+        return false, nil
     end
 
     local stationCls = GetClassCached("StationObject", PATHS.StationObjectClass)
-    local platCls = GetClassCached("StationPlatformObject", PATHS.StationPlatformObjectClass)
-
-    local isStationFrame = false
     if Core.IsValidObj(stationCls) and walkFrame:IsA(stationCls) then
-        isStationFrame = true
-    elseif Core.IsValidObj(platCls) and walkFrame:IsA(platCls) then
-        isStationFrame = true
+        return true, walkFrame
     end
+    local platCls = GetClassCached("StationPlatformObject", PATHS.StationPlatformObjectClass)
+    if Core.IsValidObj(platCls) and walkFrame:IsA(platCls) then
+        return true, walkFrame
+    end
+    return false, nil
+end
 
-    if not isStationFrame then
+function StationData.IsPlayerInStation(pc, skipResolve)
+    local inStation, walkFrame = StationData.IsPlayerInStationFast(pc)
+    if not inStation then
         return false, nil, nil
     end
-
+    if skipResolve == true then
+        return true, walkFrame, nil
+    end
     local station = StationData.ResolveStationFromFrame(walkFrame, pc)
     return true, walkFrame, station
 end
@@ -158,32 +181,81 @@ function StationData.ResolveStationFromFrame(frame, pc)
         return frame
     end
 
-    -- Check direct properties on StationPlatformObject
-    for _, propName in ipairs({ "Station", "ParentStation", "OwnerStation" }) do
+    local frameAddr = frame:GetAddress()
+    local now = os.clock()
+    local cached = CachedStationByFrameAddr[frameAddr]
+    if cached and (now - cached.time) < 120.0 then
+        if cached.station == false then
+            return nil
+        elseif Core.IsValidObj(cached.station) then
+            return cached.station
+        end
+        CachedStationByFrameAddr[frameAddr] = nil
+    end
+
+    local function cacheReturn(st)
+        CachedStationByFrameAddr[frameAddr] = {
+            station = Core.IsValidObj(st) and st or false,
+            time = now,
+        }
+        return Core.IsValidObj(st) and st or nil
+    end
+
+    -- 1. Check direct properties & getters on StationPlatformObject
+    for _, propName in ipairs({ "Station", "ParentStation", "OwnerStation", "OwningStation", "Parent", "ParentFrame" }) do
         local ok, val = pcall(function() return frame[propName] end)
-        if ok and Core.IsValidObj(val) then
-            return val
+        if ok and Core.IsValidObj(val) and (not Core.IsValidObj(stationCls) or val:IsA(stationCls)) then
+            return cacheReturn(val)
+        end
+    end
+    for _, fnName in ipairs({ "GetStation", "GetParentFrame" }) do
+        local okF, val = pcall(function()
+            return type(frame[fnName]) == "function" and frame[fnName](frame) or nil
+        end)
+        if okF and Core.IsValidObj(val) and (not Core.IsValidObj(stationCls) or val:IsA(stationCls)) then
+            return cacheReturn(val)
         end
     end
 
-    -- Check DMSWorldSubsystem -> GetObject(ParentID)
+    -- 2. Check DMSWorldSubsystem -> GetObject(ParentID / StationID) and PowerGrid / platform match
     local worldSub = Core.GetWorldSubsystem(pc or Core.GetLocalPlayerController(), Core.PATHS.WorldSubsystemClass)
     if Core.IsValidObj(worldSub) then
-        local okPid, pid = pcall(function() return frame.ParentID end)
-        if okPid and pid ~= nil then
-            local okObj, obj = pcall(function() return worldSub:GetObject(pid) end)
-            if okObj and Core.IsValidObj(obj) then
-                if not Core.IsValidObj(stationCls) or obj:IsA(stationCls) then
-                    return obj
+        for _, idProp in ipairs({ "ParentID", "StationID" }) do
+            local okPid, pid = pcall(function() return frame[idProp] end)
+            if okPid and pid ~= nil and pid ~= 0 then
+                local okObj, obj = pcall(function() return worldSub:GetObject(pid) end)
+                if okObj and Core.IsValidObj(obj) and (not Core.IsValidObj(stationCls) or obj:IsA(stationCls)) then
+                    return cacheReturn(obj)
                 end
             end
         end
 
-        -- Fallback: match against DMSWorld.Stations
         local okWorld, dmsWorld = pcall(function() return worldSub:GetDMSWorld() end)
         if okWorld and Core.IsValidObj(dmsWorld) and dmsWorld.Stations then
-            local frameAddr = frame:GetAddress()
+            -- Fast O(#stations) PowerGrid address match before touching GetStationPlatforms!
+            local targetGridAddr = nil
+            if frame.GetStationPowerGrid then
+                local okFG, fg = pcall(function() return frame:GetStationPowerGrid() end)
+                if okFG and Core.IsValidObj(fg) then targetGridAddr = fg:GetAddress() end
+            end
             local matchedStation = nil
+            if targetGridAddr then
+                StationData.ForEachArray(dmsWorld.Stations, function(_, elem)
+                    if matchedStation then return end
+                    local st = Core.UnwrapArrayElem(elem)
+                    if Core.IsValidObj(st) and st.GetPowerGrid then
+                        local okSG, sg = pcall(function() return st:GetPowerGrid() end)
+                        if okSG and Core.IsValidObj(sg) and sg:GetAddress() == targetGridAddr then
+                            matchedStation = st
+                        end
+                    end
+                end)
+                if Core.IsValidObj(matchedStation) then
+                    return cacheReturn(matchedStation)
+                end
+            end
+
+            -- Fallback: match against per-station cached platforms
             StationData.ForEachArray(dmsWorld.Stations, function(_, elem)
                 if matchedStation then return end
                 local st = Core.UnwrapArrayElem(elem)
@@ -197,13 +269,13 @@ function StationData.ResolveStationFromFrame(frame, pc)
                     end
                 end
             end)
-            if matchedStation then
-                return matchedStation
+            if Core.IsValidObj(matchedStation) then
+                return cacheReturn(matchedStation)
             end
         end
     end
 
-    return nil
+    return cacheReturn(nil)
 end
 
 local CachedPlatforms = { key = nil, time = -999, list = {} }
@@ -299,12 +371,20 @@ function StationData.GetStationPlatforms(station, fallbackFrame)
 
     local now = os.clock()
     local cacheKey = tostring(refObj:GetAddress())
-    if CachedPlatforms.key == cacheKey and (now - CachedPlatforms.time) < 3.0 and #CachedPlatforms.list > 0 then
-        local validList = {}
-        for _, p in ipairs(CachedPlatforms.list) do
-            if Core.IsValidObj(p) then table.insert(validList, p) end
+    local cachedEntry = CachedPlatformsByKey[cacheKey]
+    if cachedEntry then
+        local ttl = (#cachedEntry.list > 0) and 120.0 or 30.0
+        if (now - cachedEntry.time) < ttl then
+            if #cachedEntry.list == 0 then
+                return {}
+            end
+            local validList = {}
+            for i = 1, #cachedEntry.list do
+                local p = cachedEntry.list[i]
+                if Core.IsValidObj(p) then validList[#validList + 1] = p end
+            end
+            if #validList > 0 then return validList end
         end
-        if #validList > 0 then return validList end
     end
 
     local seen = {}
@@ -343,7 +423,7 @@ function StationData.GetStationPlatforms(station, fallbackFrame)
             end
         end
 
-        -- Collect station module/block subobjects from station.Subobjects (BPO_Station_02A_C, BPO_LargeConnector_C, etc.)
+        -- Collect station module/block subobjects from station.Subobjects (cached per UClass!)
         pcall(function()
             if station.Subobjects then
                 local machCls = GetClassCached("MachineObject", "/Script/MainSequence.MachineObject")
@@ -351,21 +431,28 @@ function StationData.GetStationPlatforms(station, fallbackFrame)
                 local pgCls = GetClassCached("PowerGrid", "/Script/MainSequence.PowerGrid")
                 StationData.ForEachArray(station.Subobjects, function(_, elem)
                     local so = Core.UnwrapArrayElem(elem)
-                    if Core.IsValidObj(so) then
-                        local skip = false
-                        if Core.IsValidObj(machCls) and so:IsA(machCls) then skip = true end
-                        if not skip and Core.IsValidObj(invCls) and so:IsA(invCls) then skip = true end
-                        if not skip and Core.IsValidObj(pgCls) and so:IsA(pgCls) then skip = true end
-                        if not skip then
-                            local cn = so:GetClass():GetFName():ToString()
-                            local cl = cn:lower()
-                            if cn == "CharacterCollisionEnvironment" or cn == "Inventory" or cn == "PowerGrid"
-                                or cl:find("turret", 1, true) or cl:find("solar", 1, true) or cl:find("connector", 1, true)
-                            then
-                                skip = true
+                    if so then
+                        local sCls = so:GetClass()
+                        local clsAddr = Core.IsValidObj(sCls) and sCls:GetAddress() or nil
+                        local isMod = clsAddr and CachedSubobjIsModuleByCls[clsAddr] or nil
+                        if isMod == nil then
+                            local skip = false
+                            if Core.IsValidObj(machCls) and so:IsA(machCls) then skip = true end
+                            if not skip and Core.IsValidObj(invCls) and so:IsA(invCls) then skip = true end
+                            if not skip and Core.IsValidObj(pgCls) and so:IsA(pgCls) then skip = true end
+                            if not skip and Core.IsValidObj(sCls) then
+                                local cn = sCls:GetFName():ToString()
+                                local cl = cn:lower()
+                                if cn == "CharacterCollisionEnvironment" or cn == "Inventory" or cn == "PowerGrid"
+                                    or cl:find("turret", 1, true) or cl:find("solar", 1, true) or cl:find("connector", 1, true)
+                                then
+                                    skip = true
+                                end
                             end
+                            isMod = (not skip)
+                            if clsAddr then CachedSubobjIsModuleByCls[clsAddr] = isMod end
                         end
-                        if not skip then
+                        if isMod then
                             addPlat(so)
                         end
                     end
@@ -484,9 +571,7 @@ function StationData.GetStationPlatforms(station, fallbackFrame)
         end
     end
 
-    if #result > 0 then
-        CachedPlatforms = { key = cacheKey, time = now, list = result }
-    end
+    CachedPlatformsByKey[cacheKey] = { time = now, list = result }
     return result
 end
 
@@ -3800,6 +3885,9 @@ function StationData.InvalidateCaches()
     MachineCacheVersion = MachineCacheVersion + 1
     AsyncFloorBuildGen = AsyncFloorBuildGen + 1
     CachedPlatforms = { key = nil, time = -999, list = {} }
+    CachedStationByFrameAddr = {}
+    CachedPlatformsByKey = {}
+    CachedSubobjIsModuleByCls = {}
     CachedMachinesByFrame = {}
     CachedStationMachines = { key = nil, time = 0, list = {} }
     CachedFloorMap = nil
