@@ -1229,16 +1229,7 @@ function RT.CreateFloorRenderer(opts)
             end
         end
         if not pickIdx then
-            for i = 1, #dirtyList do
-                if dirtyList[i].dirty then
-                    pickIdx = i
-                    break
-                end
-            end
-        end
-        if not pickIdx then
-            dirtyList = {}
-            dirtySet = {}
+            -- Leave off-screen dirty tiles queued without allocating off-screen VRAM RTs until panned into view
             return false, 0.0
         end
 
@@ -1248,11 +1239,21 @@ function RT.CreateFloorRenderer(opts)
             dirtySet[target.key] = nil
             table.remove(dirtyList, pickIdx)
         end
-        return #dirtyList > 0, elapsedMs
+        return inst.HasVisibleDirtyTiles(), elapsedMs
     end
 
     function inst.HasDirtyTiles()
         return #dirtyList > 0
+    end
+
+    function inst.HasVisibleDirtyTiles()
+        if scratchOwnerKey then return true end
+        for i = 1, #dirtyList do
+            if dirtyList[i].dirty and dirtyList[i].visible then
+                return true
+            end
+        end
+        return false
     end
 
     function inst.GetTileCount()
@@ -1758,7 +1759,7 @@ function RT.BuildFloorGeometry(floor)
             -- Unwalled exterior pad (e.g. Industrial Dock / Ship Landing Pad)
             openPads[#openPads + 1] = { cx = b.cx, cy = b.cy, w = spanX, h = spanY }
         else
-            local cell = 25.0
+            local cell = (#platforms > 16) and 50.0 or 25.0
             if (math.ceil(spanX / cell) * math.ceil(spanY / cell)) > 12000 then
                 cell = 50.0
             end

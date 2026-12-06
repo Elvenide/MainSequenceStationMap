@@ -3510,6 +3510,9 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
                 local pxH = ry * BASE_CELL_PX
                 CreateMachineVisualWidget(MapUI.Window, pc, outer, MapUI.GhostPreviewCanvas, 0.0, 0.0, pxW, pxH, PendingRotationDeg, "Other", sprite, true, true, 55, false)
                 RenderBorderOutline(outer, MapUI.GhostPreviewCanvas, 0.0, 0.0, pxW, pxH, 2.5, COLORS.GhostBorderOk, 56)
+                if Core.IsValidObj(MapUI.GhostPreviewInvBox) and MapUI.GhostPreviewInvBox.InvalidateLayoutAndVolatility then
+                    pcall(function() MapUI.GhostPreviewInvBox:InvalidateLayoutAndVolatility() end)
+                end
             end
         elseif InteractionMode == "Paste" and #Clipboard > 0 then
             sig = string.format("Paste:%d:%d", ClipboardGen, PendingRotationDeg)
@@ -3547,7 +3550,7 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
                         local offBy = rdy * BASE_PX_PER_CM
                         local itemCat = item.cat or "Other"
                         CreateMachineVisualWidget(MapUI.Window, pc, outer, MapUI.GhostPreviewCanvas, offBx, offBy, pxW, pxH, fYaw, itemCat, item.sprite, true, true, 55, false)
-                        if not (skipBeltOutline and itemCat == "Conveyor") then
+                        if not skipBeltOutline then
                             RenderBorderOutline(outer, MapUI.GhostPreviewCanvas, offBx, offBy, pxW, pxH, 2.5, COLORS.GhostBorderOk, 56)
                         end
                         local clsLow = (item.actorClsPath or ""):lower()
@@ -3569,6 +3572,9 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
                             end
                         end
                     end
+                    if Core.IsValidObj(MapUI.GhostPreviewInvBox) and MapUI.GhostPreviewInvBox.InvalidateLayoutAndVolatility then
+                        pcall(function() MapUI.GhostPreviewInvBox:InvalidateLayoutAndVolatility() end)
+                    end
                     if pIdx <= totalP then
                         ExecuteInGameThreadAfterFrames(1, pumpGhostPreview)
                     end
@@ -3581,16 +3587,40 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
 
         if showGhostPreview then
             local bx, by = WorldToBaseCanvas(anchorSx, anchorSy)
-            pcall(function()
-                MapUI.GhostPreviewSlot:SetPosition({ X = bx, Y = by })
-                MapUI.GhostPreviewCanvas:SetRenderOpacity(anchorValid and 0.90 or 0.40)
-                MapUI.GhostPreviewCanvas:SetVisibility(4)
-            end)
+            local targetRoot = Core.IsValidObj(MapUI.GhostPreviewInvBox) and MapUI.GhostPreviewInvBox or MapUI.GhostPreviewCanvas
+            if Perf.LastGhostBx ~= bx or Perf.LastGhostBy ~= by then
+                Perf.LastGhostBx = bx
+                Perf.LastGhostBy = by
+                pcall(function()
+                    if targetRoot.SetRenderTranslation then
+                        targetRoot:SetRenderTranslation({ X = bx, Y = by })
+                    else
+                        MapUI.GhostPreviewSlot:SetPosition({ X = bx, Y = by })
+                    end
+                end)
+            end
+            if Perf.LastGhostValid ~= anchorValid then
+                Perf.LastGhostValid = anchorValid
+                pcall(function() targetRoot:SetRenderOpacity(anchorValid and 0.90 or 0.40) end)
+            end
+            if Perf.LastGhostVis ~= true then
+                Perf.LastGhostVis = true
+                pcall(function()
+                    targetRoot:SetVisibility(4)
+                    if targetRoot ~= MapUI.GhostPreviewCanvas then
+                        MapUI.GhostPreviewCanvas:SetVisibility(4)
+                    end
+                end)
+            end
         end
     end
 
-    if not showGhostPreview and Core.IsValidObj(MapUI.GhostPreviewCanvas) then
-        pcall(function() MapUI.GhostPreviewCanvas:SetVisibility(1) end)
+    if not showGhostPreview and Perf.LastGhostVis ~= false then
+        Perf.LastGhostVis = false
+        local targetRoot = (MapUI and Core.IsValidObj(MapUI.GhostPreviewInvBox)) and MapUI.GhostPreviewInvBox or (MapUI and MapUI.GhostPreviewCanvas)
+        if Core.IsValidObj(targetRoot) then
+            pcall(function() targetRoot:SetVisibility(1) end)
+        end
     end
 
     -- 3. Hover tooltips (pooled widgets, zero allocations; reuses pre-resolved hover when provided)
@@ -3606,23 +3636,9 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
             hoveredMachine = preHoveredMachine
         else
             local wx, wy = CanvasToWorld(MouseState.lastCursorMx, MouseState.lastCursorMy)
-            for _, rp in ipairs(RenderedPorts) do
-                if math.abs(wx - rp.x) <= rp.halfW and math.abs(wy - rp.y) <= rp.halfH then
-                    hoveredPort = rp
-                    break
-                end
-            end
+            hoveredPort = Perf.FindHoveredPortAt(wx, wy)
             if not hoveredPort then
-                local bestD2 = math.huge
-                for _, rm in ipairs(RenderedMachines) do
-                    if math.abs(wx - rm.x) <= rm.halfW and math.abs(wy - rm.y) <= rm.halfH then
-                        local d2 = (wx - rm.x) ^ 2 + (wy - rm.y) ^ 2
-                        if d2 < bestD2 then
-                            bestD2 = d2
-                            hoveredMachine = rm
-                        end
-                    end
-                end
+                hoveredMachine = Perf.FindHoveredMachineAt(wx, wy)
             end
         end
 
@@ -4773,14 +4789,27 @@ RefreshStationMapCanvas = function(machinesOnly)
                     return
                 end
 
-                -- Phase 1: Index queued machines ordered contiguously by tile outward from viewport center,
-                -- marking each completed tile dirty immediately and interleaving 1 visible-tile GPU slice!
+                -- Phase 1 & 2 interleaved on SEPARATE frames (never stacking machine indexing + RT GPU alloc on the same frame!)
+                if rtFloor.HasVisibleDirtyTiles() and ((rtDrawCount % 2) == 0 or idxCursor > #toIndexQueue) then
+                    local moreDirty, drawMs = rtFloor.PumpDirtyTiles(1, 0.0022)
+                    rtDrawCount = rtDrawCount + 1
+                    rtDrawSumMs = rtDrawSumMs + (drawMs or 0.0)
+                    if (drawMs or 0.0) > rtDrawMaxMs then rtDrawMaxMs = drawMs or 0.0 end
+                    local nextFrames = ((drawMs or 0.0) > 4.0) and 2 or 1
+                    if moreDirty or idxCursor <= #toIndexQueue then
+                        ExecuteInGameThreadAfterFrames(nextFrames, pumpRT)
+                    else
+                        rtPumpRunning = false
+                        logRTFloorDone()
+                    end
+                    return
+                end
+
                 if idxCursor <= #toIndexQueue then
-                    local hasPendingDraw = rtFloor.HasDirtyTiles()
-                    local budgetEnd = os.clock() + (hasPendingDraw and 0.0034 or 0.0052)
+                    local budgetEnd = os.clock() + 0.0038
                     local indexed = 0
                     local defer = (not rtWallsFlushed)
-                    while idxCursor <= #toIndexQueue and (indexed < 40 or os.clock() < budgetEnd) and indexed < 300 do
+                    while idxCursor <= #toIndexQueue and (indexed < 35 or os.clock() < budgetEnd) and indexed < 240 do
                         local curMe = toIndexQueue[idxCursor]
                         indexOneMachineRT(curMe, defer)
                         idxCursor = idxCursor + 1
@@ -4794,12 +4823,7 @@ RefreshStationMapCanvas = function(machinesOnly)
                         rtWallsFlushed = true
                         rtFloor.MarkAllTilesDirtySorted(ViewTransform.cx, ViewTransform.cy)
                     end
-                    if rtFloor.HasDirtyTiles() then
-                        local _, drawMs = rtFloor.PumpDirtyTiles(1, 0.0020)
-                        rtDrawCount = rtDrawCount + 1
-                        rtDrawSumMs = rtDrawSumMs + (drawMs or 0.0)
-                        if (drawMs or 0.0) > rtDrawMaxMs then rtDrawMaxMs = drawMs or 0.0 end
-                    end
+                    rtDrawCount = rtDrawCount + 1
                     ExecuteInGameThreadAfterFrames(1, pumpRT)
                     return
                 end
@@ -4809,19 +4833,8 @@ RefreshStationMapCanvas = function(machinesOnly)
                     rtFloor.MarkAllTilesDirtySorted(ViewTransform.cx, ViewTransform.cy)
                 end
 
-                -- Phase 2: Progressively draw mega-tiles (machine-rich center tiles first, 2.5ms/slice).
-                if rtFloor.HasDirtyTiles() then
-                    local moreDirty, drawMs = rtFloor.PumpDirtyTiles(1, 0.0025)
-                    rtDrawCount = rtDrawCount + 1
-                    rtDrawSumMs = rtDrawSumMs + (drawMs or 0.0)
-                    if (drawMs or 0.0) > rtDrawMaxMs then rtDrawMaxMs = drawMs or 0.0 end
-                    local nextFrames = ((drawMs or 0.0) > 4.0) and 2 or 1
-                    if moreDirty then
-                        ExecuteInGameThreadAfterFrames(nextFrames, pumpRT)
-                    else
-                        rtPumpRunning = false
-                        logRTFloorDone()
-                    end
+                if rtFloor.HasVisibleDirtyTiles() then
+                    ExecuteInGameThreadAfterFrames(1, pumpRT)
                     return
                 end
 
@@ -4831,7 +4844,7 @@ RefreshStationMapCanvas = function(machinesOnly)
 
             local function startRTPump()
                 if not rtPumpRunning and Perf.ActiveRT == rtFloor and IsMapOpen() then
-                    if idxCursor <= #toIndexQueue or rtFloor.HasDirtyTiles() then
+                    if idxCursor <= #toIndexQueue or rtFloor.HasVisibleDirtyTiles() then
                         rtPumpRunning = true
                         ExecuteInGameThreadAfterFrames(1, pumpRT)
                     end
@@ -4842,7 +4855,7 @@ RefreshStationMapCanvas = function(machinesOnly)
                 if Perf.ActiveRT ~= rtFloor or not IsMapOpen() then return end
                 local vMinX, vMaxX, vMinY, vMaxY = getPaddedVisibleWorldRectRT()
                 rtFloor.UpdateViewport(vMinX, vMaxX, vMinY, vMaxY)
-                if idxCursor <= #toIndexQueue or (rtFloor.HasDirtyTiles and rtFloor.HasDirtyTiles()) then
+                if idxCursor <= #toIndexQueue or (rtFloor.HasVisibleDirtyTiles and rtFloor.HasVisibleDirtyTiles()) then
                     startRTPump()
                 end
             end
@@ -7229,6 +7242,7 @@ local function DestroyStationMap(preserveSessionEdits)
             if Core.IsValidObj(MapUI.MapInvBox) and MapUI.MapInvBox.SetCanCache then MapUI.MapInvBox:SetCanCache(false) end
             if Core.IsValidObj(MapUI.MachineInvBox) and MapUI.MachineInvBox.SetCanCache then MapUI.MachineInvBox:SetCanCache(false) end
             if Core.IsValidObj(MapUI.SelectionInvBox) and MapUI.SelectionInvBox.SetCanCache then MapUI.SelectionInvBox:SetCanCache(false) end
+            if Core.IsValidObj(MapUI.GhostPreviewInvBox) and MapUI.GhostPreviewInvBox.SetCanCache then MapUI.GhostPreviewInvBox:SetCanCache(false) end
             if Core.IsValidObj(MapUI.MachineCanvas) then MapUI.MachineCanvas:ClearChildren() end
             if Core.IsValidObj(MapUI.PlayerCanvas) then MapUI.PlayerCanvas:ClearChildren() end
             if Core.IsValidObj(MapUI.MapCanvas) then MapUI.MapCanvas:ClearChildren() end
@@ -7245,6 +7259,10 @@ local function DestroyStationMap(preserveSessionEdits)
     Perf.PortGrid = {}
     Perf.PlayerMarkerPool = {}
     Perf.CostRowPool = {}
+    Perf.LastGhostBx = nil
+    Perf.LastGhostBy = nil
+    Perf.LastGhostValid = nil
+    Perf.LastGhostVis = nil
     if not preserveSessionEdits then
         Perf.GhostGrid = {}
         Perf.GhostGridDirty = true
@@ -7489,6 +7507,7 @@ local function OpenStationMap()
     local mapInvBox = nil
     local machineInvBox = nil
     local selectionInvBox = nil
+    local ghostPreviewInvBox = nil
     local wheelScrollBox = Core.CreateRawWidget(PATHS.ScrollBoxClass, outer)
     local wheelSpacer = Core.CreateRawWidget(PATHS.SizeBoxClass, outer)
     local iconPanZoom = Core.CreateRawWidget(PATHS.CanvasPanelClass, outer)
@@ -7587,8 +7606,21 @@ local function OpenStationMap()
         end
         if Core.IsValidObj(ghostPreviewCanvas) then
             ghostPreviewCanvas:SetClipping(0)
-            ghostPreviewCanvas:SetVisibility(1) -- Collapsed until Place/Paste active
-            ghostPreviewSlot = bgPanZoom:AddChildToCanvas(ghostPreviewCanvas)
+            ghostPreviewCanvas:SetVisibility(4)
+            ghostPreviewInvBox = Core.CreateRawWidget("/Script/UMG.InvalidationBox", outer)
+            local ghostChild = ghostPreviewCanvas
+            if Core.IsValidObj(ghostPreviewInvBox) then
+                pcall(function()
+                    ghostPreviewInvBox:SetCanCache(true)
+                    ghostPreviewInvBox:SetClipping(0)
+                    ghostPreviewInvBox:SetVisibility(1) -- Collapsed until Place/Paste active
+                    ghostPreviewInvBox:AddChild(ghostPreviewCanvas)
+                end)
+                ghostChild = ghostPreviewInvBox
+            else
+                ghostPreviewCanvas:SetVisibility(1)
+            end
+            ghostPreviewSlot = bgPanZoom:AddChildToCanvas(ghostChild)
             if Core.IsValidObj(ghostPreviewSlot) then
                 ghostPreviewSlot:SetAnchors({ Minimum = { X = 0.0, Y = 0.0 }, Maximum = { X = 0.0, Y = 0.0 } })
                 ghostPreviewSlot:SetAlignment({ X = 0.0, Y = 0.0 })
@@ -8224,6 +8256,7 @@ local function OpenStationMap()
         SelectionCanvas = selectionCanvas,
         SelectionInvBox = selectionInvBox,
         GhostPreviewCanvas = ghostPreviewCanvas,
+        GhostPreviewInvBox = ghostPreviewInvBox,
         GhostPreviewSlot = ghostPreviewSlot,
         WheelScrollBox = wheelScrollBox,
         IconPanZoom = iconPanZoom,

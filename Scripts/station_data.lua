@@ -928,30 +928,37 @@ function StationData.GetPlatformWorldBounds(platform, station, platIndex1)
                 end
             end
 
-            local conns = StationData.GetPlatformConnectors(platform)
-            if #conns > 0 then
-                local rad = math.rad(-yaw)
-                local cosA, sinA = math.cos(rad), math.sin(rad)
-                local maxLx, maxLy = 0.0, 0.0
-                for _, c in ipairs(conns) do
-                    local dx, dy = c.x - cx, c.y - cy
-                    local lx = math.abs(dx * cosA - dy * sinA)
-                    local ly = math.abs(dx * sinA + dy * cosA)
-                    if lx > maxLx then maxLx = lx end
-                    if ly > maxLy then maxLy = ly end
+            -- Check cached class bounds BEFORE scanning ConnectorComponents (skips 100+ redundant scans on cold open)
+            local blkClsAddr = nil
+            pcall(function()
+                local pc = platform and platform:GetClass() or actor:GetClass()
+                if Core.IsValidObj(pc) then blkClsAddr = pc:GetAddress() end
+            end)
+            local cachedBlk = blkClsAddr and CachedBlockBoundsByCls[blkClsAddr] or nil
+
+            if not cachedBlk then
+                local conns = StationData.GetPlatformConnectors(platform)
+                if #conns > 0 then
+                    local rad = math.rad(-yaw)
+                    local cosA, sinA = math.cos(rad), math.sin(rad)
+                    local maxLx, maxLy = 0.0, 0.0
+                    for _, c in ipairs(conns) do
+                        local dx, dy = c.x - cx, c.y - cy
+                        local lx = math.abs(dx * cosA - dy * sinA)
+                        local ly = math.abs(dx * sinA + dy * cosA)
+                        if lx > maxLx then maxLx = lx end
+                        if ly > maxLy then maxLy = ly end
+                    end
+                    if maxLx > 150.0 then ex = maxLx end
+                    if maxLy > 150.0 then ey = maxLy end
+                    if ex and ey and blkClsAddr then
+                        CachedBlockBoundsByCls[blkClsAddr] = { ex = ex, ey = ey, ez = nil, offLx = 0.0, offLy = 0.0 }
+                    end
                 end
-                if maxLx > 150.0 then ex = maxLx end
-                if maxLy > 150.0 then ey = maxLy end
             end
 
             -- Measure local bounds across non-hidden StaticMeshComponents anchored near this module actor (cached per class)
             if not ex or not ey then
-                local blkClsAddr = nil
-                pcall(function()
-                    local pc = platform and platform:GetClass() or actor:GetClass()
-                    if Core.IsValidObj(pc) then blkClsAddr = pc:GetAddress() end
-                end)
-                local cachedBlk = blkClsAddr and CachedBlockBoundsByCls[blkClsAddr] or nil
                 if cachedBlk == nil then
                     cachedBlk = false
                     pcall(function()
