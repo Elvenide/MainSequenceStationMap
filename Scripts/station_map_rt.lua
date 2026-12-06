@@ -791,7 +791,9 @@ function RT.CreateFloorRenderer(opts)
                     local wy = (w.cy - oy) * PX_PER_CM
                     local ww = math.max(2.0, w.w * PX_PER_CM)
                     local wh = math.max(2.0, w.h * PX_PER_CM)
-                    DrawFilledRect(canvas, whiteTex, wx, wy, ww + wallPad, wh + wallPad, colors.WallBorder, w.angleDeg or 0.0)
+                    local ang = w.angleDeg or 0.0
+                    local bdrLenPad = (ang ~= 0.0) and (wallPad * 0.30) or wallPad
+                    DrawFilledRect(canvas, whiteTex, wx, wy, ww + bdrLenPad, wh + wallPad, colors.WallBorder, ang)
                     if ops >= 24 and os.clock() >= budgetEnd then break end
                 end
                 stats.wallsMs = stats.wallsMs + (os.clock() - tw0) * 1000.0
@@ -811,7 +813,7 @@ function RT.CreateFloorRenderer(opts)
                     local ww = math.max(2.0, w.w * PX_PER_CM)
                     local wh = math.max(2.0, w.h * PX_PER_CM)
                     local ang = w.angleDeg or 0.0
-                    local lenPad = (ang ~= 0.0) and (wallPad * 0.45) or 1.0
+                    local lenPad = (ang ~= 0.0) and (wallPad * 0.70) or 1.0
                     DrawFilledRect(canvas, whiteTex, wx, wy, ww + lenPad, wh + 1.0, colors.WallFill, ang)
                     if ops >= 24 and os.clock() >= budgetEnd then break end
                 end
@@ -1394,7 +1396,7 @@ local function SmoothWallColliders(rawWalls)
         local minD, maxD = math.min(bw, bh), math.max(bw, bh)
         if maxD <= 220.0 and minD <= 175.0 then
             kind[i] = 1
-        elseif minD <= 165.0 and maxD <= 440.0 then
+        elseif minD <= 165.0 and maxD <= 560.0 then
             kind[i] = 2
         else
             kind[i] = 0
@@ -1635,7 +1637,7 @@ local function SmoothWallColliders(rawWalls)
                             elseif sw.h <= 165.0 and math.abs(dirY) > 0.25 then
                                 tCand = (sw.cy - pt.y) / dirY
                             end
-                            if tCand and tCand >= 0.0 and tCand <= 140.0 then
+                            if tCand and tCand >= 0.0 and tCand <= 220.0 then
                                 bestD2 = d2
                                 bestT = tCand
                                 found = true
@@ -1772,13 +1774,13 @@ function RT.BuildFloorGeometry(floor)
             local function clampY(iy) if iy < 0 then return 0 elseif iy >= rows then return rows - 1 else return iy end end
             local function toIdx(ix, iy) return iy * cols + ix + 1 end
 
-            -- Rasterize straight walls (padded by +12cm to seal tiny seam gaps between adjacent wall segments)
+            -- Rasterize straight walls at exact bounds (25cm grid keeps interior pillars flush with zero halo!)
             for i = 1, #locStraight do
                 local sw = locStraight[i]
-                local x0 = math.floor((sw.minX - 12.0 - pMinX) / cell)
-                local x1 = math.floor((sw.maxX + 12.0 - pMinX) / cell)
-                local y0 = math.floor((sw.minY - 12.0 - pMinY) / cell)
-                local y1 = math.floor((sw.maxY + 12.0 - pMinY) / cell)
+                local x0 = math.floor((sw.minX + 1.0 - pMinX) / cell)
+                local x1 = math.floor((sw.maxX - 1.0 - pMinX) / cell)
+                local y0 = math.floor((sw.minY + 1.0 - pMinY) / cell)
+                local y1 = math.floor((sw.maxY - 1.0 - pMinY) / cell)
                 if x1 >= 0 and x0 < cols and y1 >= 0 and y0 < rows then
                     x0 = clampX(x0); x1 = clampX(x1)
                     y0 = clampY(y0); y1 = clampY(y1)
