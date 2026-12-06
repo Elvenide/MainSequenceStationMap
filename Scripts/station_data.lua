@@ -1740,31 +1740,8 @@ function StationData.BuildStationFloorMap(station, walkFrame, playerX, playerY, 
                     end
                 end
 
-                local scale = 1.0
-                if reader.maxAbs > 1000000.0 then
-                    scale = 1.0 / 65536.0
-                    -- Determine Q16.16 meters vs cm via median collider Z height (immune to both wide stations and tall elevator/hangar shafts!)
-                    local dzList = {}
-                    for _, rb in ipairs(reader.rawBoxes) do
-                        local dzRaw = rb.z2 - rb.z1
-                        if dzRaw > 0 and dzRaw < 100000000.0 then
-                            dzList[#dzList + 1] = dzRaw
-                        end
-                    end
-                    if #dzList > 0 then
-                        table.sort(dzList)
-                        local medDz = dzList[math.max(1, math.floor(#dzList * 0.5))]
-                        if (medDz * scale) < 35.0 then
-                            scale = scale * 100.0
-                        end
-                    else
-                        scale = scale * 100.0
-                    end
-                elseif reader.maxAbs > 100000.0 then
-                    scale = 0.1
-                elseif reader.maxAbs > 0.0 and reader.maxAbs < 260.0 then
-                    scale = 50.0
-                end
+                -- FCharacterCollider Min/Max are always Q16.16 fixed-point meters -> convert directly to cm
+                local scale = 100.0 / 65536.0
                 wallDiagScale = scale
                 wallDiagStatus = "ok"
 
@@ -2363,31 +2340,8 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
                 return
             end
 
-            local scale = 1.0
-            if ws.maxAbs > 1000000.0 then
-                scale = 1.0 / 65536.0
-                -- Determine Q16.16 meters vs cm via median collider Z height (immune to both wide stations and tall elevator/hangar shafts!)
-                local dzList = {}
-                for _, rb in ipairs(ws.rawBoxes) do
-                    local dzRaw = rb.z2 - rb.z1
-                    if dzRaw > 0 and dzRaw < 100000000.0 then
-                        dzList[#dzList + 1] = dzRaw
-                    end
-                end
-                if #dzList > 0 then
-                    table.sort(dzList)
-                    local medDz = dzList[math.max(1, math.floor(#dzList * 0.5))]
-                    if (medDz * scale) < 35.0 then
-                        scale = scale * 100.0
-                    end
-                else
-                    scale = scale * 100.0
-                end
-            elseif ws.maxAbs > 100000.0 then
-                scale = 0.1
-            elseif ws.maxAbs > 0.0 and ws.maxAbs < 260.0 then
-                scale = 50.0
-            end
+            -- FCharacterCollider Min/Max are always Q16.16 fixed-point meters -> convert directly to cm
+            local scale = 100.0 / 65536.0
 
             local extractedWalls = {}
             for _, rb in ipairs(ws.rawBoxes) do
