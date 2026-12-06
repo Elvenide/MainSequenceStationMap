@@ -26,8 +26,9 @@ local COL_WHITE    = { R = 1.0, G = 1.0, B = 1.0, A = 1.0 }
 local COL_CLEAR    = { R = 0.0, G = 0.0, B = 0.0, A = 0.0 }
 local COL_SHADOW   = { R = 0.0, G = 0.0, B = 0.0, A = 0.85 }
 local COL_CHIP_BG  = { R = 0.03, G = 0.04, B = 0.06, A = 0.78 }
-local COL_PORT_OUT = { R = 0.0, G = 0.0, B = 0.0, A = 0.98 }
-local COL_PORT_IN  = { R = 0.08, G = 0.10, B = 0.14, A = 0.90 }
+local COL_PORT_OUT = { R = 0.0,  G = 0.0,  B = 0.0,  A = 0.98 }
+local COL_PORT_RIM = { R = 0.54, G = 0.64, B = 0.76, A = 0.94 }
+local COL_PORT_IN  = { R = 0.14, G = 0.18, B = 0.24, A = 0.95 }
 local COL_CHEVRON  = { R = 1.0, G = 0.86, B = 0.14, A = 0.98 }
 local COL_RAIL     = { R = 0.05, G = 0.06, B = 0.08, A = 0.98 }
 local COL_DEF_BDR  = { R = 0.08, G = 0.10, B = 0.14, A = 1.0 }
@@ -698,7 +699,8 @@ function RT.CreateFloorRenderer(opts)
         local fontObj = GetDrawFont()
         local ox, oy = t.minX, t.minY
         local wallPad = 11.0 * (PX_PER_CM / basePxPerCm)
-        local innerPortSz = math.max(6.0, PORT_PX - 4.0)
+        local rimPortSz = math.max(8.0, PORT_PX - 2.6)
+        local innerPortSz = math.max(5.0, PORT_PX - 5.4)
 
         pcall(function()
             local ops = 0
@@ -896,6 +898,7 @@ function RT.CreateFloorRenderer(opts)
                     local px = (p.x - ox) * PX_PER_CM
                     local py = (p.y - oy) * PX_PER_CM
                     DrawFilledRect(canvas, whiteTex, px, py, PORT_PX, PORT_PX, COL_PORT_OUT, 0.0)
+                    DrawFilledRect(canvas, whiteTex, px, py, rimPortSz, rimPortSz, COL_PORT_RIM, 0.0)
                     DrawFilledRect(canvas, whiteTex, px, py, innerPortSz, innerPortSz, COL_PORT_IN, 0.0)
                     if ops >= 20 and os.clock() >= budgetEnd then break end
                 end
@@ -958,7 +961,7 @@ function RT.CreateFloorRenderer(opts)
         local list = {}
         for _, t in pairs(tiles) do
             if t.needsClear and not t.dirty then
-                local hasMach = (next(t.machines) ~= nil)
+                local hasMach = (next(t.machines) ~= nil) or (next(t.ports) ~= nil)
                 local tcx = (t.minX + t.maxX) * 0.5 - cx
                 local tcy = (t.minY + t.maxY) * 0.5 - cy
                 list[#list + 1] = { t = t, hasMach = hasMach, dist = tcx * tcx + tcy * tcy }
@@ -988,24 +991,54 @@ function RT.CreateFloorRenderer(opts)
             maxY = math.max(maxY, drawEntry.pairY + hh)
         end
         local touched = {}
+        local touchedSet = {}
+        local function recordTouched(t)
+            if not touchedSet[t.key] then
+                touchedSet[t.key] = true
+                touched[#touched + 1] = t
+            end
+        end
+
         forEachOverlappingTile(minX, maxX, minY, maxY, true, function(t)
             t.machines[mAddr] = drawEntry
-            if portList and #portList > 0 then
-                t.ports[mAddr] = portList
-            end
-            touched[#touched + 1] = t
+            recordTouched(t)
             if not deferDirty then
                 if t.hasRenderedOnce and not t.needsClear and Core.IsValidObj(t.rt) then
                     t.addMachines[#t.addMachines + 1] = drawEntry
-                    if portList and #portList > 0 then
-                        for i = 1, #portList do t.addPorts[#t.addPorts + 1] = portList[i] end
-                    end
                     enqueueTileDirty(t)
                 else
                     markTileDirty(t)
                 end
             end
         end)
+
+        -- Bin each port directly into the Mega-Tile(s) overlapping (p.x, p.y) rather than only the
+        -- machine center's tile so exterior structures (e.g. Industrial Docks) render their interior
+        -- wall ports even when the dock origin sits in an adjacent Mega-Tile!
+        if portList and #portList > 0 then
+            local pPad = 45.0
+            for i = 1, #portList do
+                local p = portList[i]
+                forEachOverlappingTile(p.x - pPad, p.x + pPad, p.y - pPad, p.y + pPad, true, function(t)
+                    local list = t.ports[mAddr]
+                    if not list then
+                        list = {}
+                        t.ports[mAddr] = list
+                    end
+                    list[#list + 1] = p
+                    recordTouched(t)
+                    if not deferDirty then
+                        if t.hasRenderedOnce and not t.needsClear and Core.IsValidObj(t.rt) then
+                            t.addPorts[#t.addPorts + 1] = p
+                            enqueueTileDirty(t)
+                        else
+                            markTileDirty(t)
+                        end
+                    end
+                end)
+            end
+        end
+
         drawEntry._rtTiles = touched
         machineTiles[mAddr] = touched
     end

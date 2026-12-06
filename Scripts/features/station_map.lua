@@ -2487,15 +2487,17 @@ local function RenderDirectionChevron(outer, canvas, cx, cy, sizePx, yawDeg, col
     return tile
 end
 
-local PORT_BG_COL = { R = 0.08, G = 0.10, B = 0.14, A = 0.88 }
+local PORT_BG_COL = { R = 0.14, G = 0.18, B = 0.24, A = 0.95 }
+local PORT_RIM_COL = { R = 0.54, G = 0.64, B = 0.76, A = 0.94 }
 local PORT_DASH_COL = { R = 0.0, G = 0.0, B = 0.0, A = 0.98 }
 local function RenderUnconnectedItemPort(outer, canvas, px, py, portSize, zOrder, outWidgets)
     local sz = math.max(12.0, portSize or 18.0)
-    -- Compact 2-widget port badge (6.5x fewer UMG widgets than 13-dash borders!)
     local bOuter = AddBorderFast(outer, canvas, px, py, sz, sz, PORT_DASH_COL, zOrder)
-    local bInner = AddBorderFast(outer, canvas, px, py, math.max(6.0, sz - 4.0), math.max(6.0, sz - 4.0), PORT_BG_COL, zOrder + 1)
+    local bRim   = AddBorderFast(outer, canvas, px, py, math.max(8.0, sz - 2.6), math.max(8.0, sz - 2.6), PORT_RIM_COL, zOrder + 1)
+    local bInner = AddBorderFast(outer, canvas, px, py, math.max(5.0, sz - 5.4), math.max(5.0, sz - 5.4), PORT_BG_COL, zOrder + 2)
     if outWidgets then
         if bOuter then table.insert(outWidgets, bOuter) end
+        if bRim then table.insert(outWidgets, bRim) end
         if bInner then table.insert(outWidgets, bInner) end
     end
 end
@@ -4685,10 +4687,10 @@ RefreshStationMapCanvas = function(machinesOnly)
             local bucket = pendingByChunk[ck]
             if not bucket then
                 bucket = {
-                    minX = cx * CHUNK_CM - 300.0,
-                    maxX = (cx + 1) * CHUNK_CM + 300.0,
-                    minY = cy * CHUNK_CM - 300.0,
-                    maxY = (cy + 1) * CHUNK_CM + 300.0,
+                    minX = cx * CHUNK_CM - 1800.0,
+                    maxX = (cx + 1) * CHUNK_CM + 1800.0,
+                    minY = cy * CHUNK_CM - 1800.0,
+                    maxY = (cy + 1) * CHUNK_CM + 1800.0,
                     items = {},
                     unrendered = 0,
                 }
@@ -5020,7 +5022,8 @@ RefreshStationMapCanvas = function(machinesOnly)
                         seenMachinePorts[cellKey] = existing
                         table.insert(RenderedPorts, existing)
                         Perf.InsertPort(existing)
-                        table.insert(deferredPorts, { pmx = pmx, pmy = pmy, outWidgets = mPortWidgets, track = mTrack, targetCanvas = mTargetCanvas })
+                        local portChunkCanvas = getOrCreateChunkCanvas(machineChunks, mCanvas, p.px, p.py)
+                        table.insert(deferredPorts, { pmx = pmx, pmy = pmy, outWidgets = mPortWidgets, track = mTrack, targetCanvas = portChunkCanvas })
                     else
                         if p.isInput then existing.isInput = true end
                         if p.isOutput then existing.isOutput = true end
@@ -5072,7 +5075,10 @@ RefreshStationMapCanvas = function(machinesOnly)
                         local pm = bucket.items[i]
                         if not pm.removed and not pm.rendered then
                             local me = pm.me
-                            if me.x >= vMinX and me.x <= vMaxX and me.y >= vMinY and me.y <= vMaxY then
+                            local margin = 1600.0
+                            if (me.x + margin) >= vMinX and (me.x - margin) <= vMaxX
+                                and (me.y + margin) >= vMinY and (me.y - margin) <= vMaxY
+                            then
                                 pm.rendered = true
                                 pm.isCulled = false
                                 bucket.unrendered = math.max(0, bucket.unrendered - 1)
