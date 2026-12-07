@@ -296,12 +296,12 @@ namespace SMNative
                 rd.ReadFloat(cellCm);
                 rd.ReadInt(drawGrid);
 
-                const ColorRGBA colModFill = MakeColor(0.026f, 0.036f, 0.050f, 0.96f);
-                const ColorRGBA colModBdr  = MakeColor(0.720f, 0.800f, 0.900f, 0.96f);
-                const ColorRGBA colWallBdr = MakeColor(0.860f, 0.910f, 0.970f, 0.96f);
+                const ColorRGBA colModFill = MakeColor(0.030f, 0.042f, 0.058f, 0.96f);
+                const ColorRGBA colModBdr  = MakeColor(0.760f, 0.840f, 0.940f, 0.98f);
+                const ColorRGBA colWallBdr = MakeColor(0.880f, 0.930f, 0.985f, 1.00f);
                 const ColorRGBA colWallFil = MakeColor(0.013f, 0.017f, 0.023f, 1.00f);
-                const ColorRGBA colGridMin = MakeColor(0.240f, 0.300f, 0.380f, 0.28f);
-                const ColorRGBA colGridMaj = MakeColor(0.340f, 0.430f, 0.540f, 0.48f);
+                const ColorRGBA colGridMin = MakeColor(0.260f, 0.330f, 0.420f, 0.34f);
+                const ColorRGBA colGridMaj = MakeColor(0.380f, 0.480f, 0.600f, 0.58f);
 
                 // 1. Floor backgrounds
                 uint32_t nFR = 0;
@@ -325,7 +325,7 @@ namespace SMNative
                         if (!rd.ReadFloat(cx) || !rd.ReadFloat(cy) || !rd.ReadFloat(w) || !rd.ReadFloat(h)) break;
                         float pxW = w * pxPerCm, pxH = h * pxPerCm;
                         cv.FillRectAA(toPxX(cx), toPxY(cy), pxW, pxH, colModFill);
-                        cv.DrawRectOutline(toPxX(cx), toPxY(cy), pxW, pxH, std::max(1.5f, 4.5f * pxPerCm), colModBdr);
+                        cv.DrawRectOutline(toPxX(cx), toPxY(cy), pxW, pxH, std::max(2.0f, 5.0f * (pxPerCm / 0.48f)), colModBdr);
                     }
                 }
 
@@ -345,18 +345,18 @@ namespace SMNative
                         if ((c % step) != 0) continue;
                         bool maj = ((c % 4) == 0);
                         float x = toPxX(gridOriginX + static_cast<float>(c) * cellCm);
-                        cv.FillRectAA(x, static_cast<float>(heightPx) * 0.5f, maj ? 1.8f : 1.0f, static_cast<float>(heightPx), maj ? colGridMaj : colGridMin);
+                        cv.FillRectAA(x, static_cast<float>(heightPx) * 0.5f, maj ? 2.0f : 1.0f, static_cast<float>(heightPx), maj ? colGridMaj : colGridMin);
                     }
                     for (int r = r0; r <= r1; ++r)
                     {
                         if ((r % step) != 0) continue;
                         bool maj = ((r % 4) == 0);
                         float y = toPxY(gridOriginY + static_cast<float>(r) * cellCm);
-                        cv.FillRectAA(static_cast<float>(widthPx) * 0.5f, y, static_cast<float>(widthPx), maj ? 1.8f : 1.0f, maj ? colGridMaj : colGridMin);
+                        cv.FillRectAA(static_cast<float>(widthPx) * 0.5f, y, static_cast<float>(widthPx), maj ? 2.0f : 1.0f, maj ? colGridMaj : colGridMin);
                     }
                 }
 
-                // 4. Walls (two-pass: border first, then fill so joints fuse seamlessly!)
+                // 4. Walls (two-pass: bright white border first, then dark fill so joints fuse seamlessly!)
                 struct WRec { float cx, cy, w, h, ang; };
                 std::vector<WRec> walls;
                 uint32_t nW = 0;
@@ -370,19 +370,19 @@ namespace SMNative
                         walls.push_back(wr);
                     }
                 }
-                const float bdrPad = std::max(2.0f, 11.0f * (pxPerCm / 0.48f));
+                const float bdrPad = std::max(4.5f, 11.0f * (pxPerCm / 0.48f));
                 for (const auto& w : walls)
                 {
                     bool rot = std::fabs(w.ang) > 0.05f;
-                    float ww = std::max(3.0f, w.w * pxPerCm) + (rot ? bdrPad * 0.75f : bdrPad);
+                    float ww = std::max(3.0f, w.w * pxPerCm) + (rot ? bdrPad * 0.85f : bdrPad);
                     float wh = std::max(3.0f, w.h * pxPerCm) + bdrPad;
                     cv.FillRotatedRect(toPxX(w.cx), toPxY(w.cy), ww, wh, w.ang, colWallBdr);
                 }
                 for (const auto& w : walls)
                 {
                     bool rot = std::fabs(w.ang) > 0.05f;
-                    float ww = std::max(2.0f, w.w * pxPerCm) + (rot ? bdrPad * 0.65f : 1.5f);
-                    float wh = std::max(2.0f, w.h * pxPerCm) + 1.5f;
+                    float ww = std::max(2.0f, w.w * pxPerCm) + (rot ? bdrPad * 0.70f : 0.6f);
+                    float wh = std::max(2.0f, w.h * pxPerCm) + 0.6f;
                     cv.FillRotatedRect(toPxX(w.cx), toPxY(w.cy), ww, wh, w.ang, colWallFil);
                 }
 

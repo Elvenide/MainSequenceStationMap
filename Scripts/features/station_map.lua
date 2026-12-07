@@ -381,7 +381,17 @@ function Perf.DestroyActiveRT()
                 pcall(function() img:SetBrushResourceObject(nil) end)
             end
         end
+        if MapUI.NativeFloorImgs then
+            for i = 1, #MapUI.NativeFloorImgs do
+                local img = MapUI.NativeFloorImgs[i]
+                if Core.IsValidObj(img) and img.SetBrushResourceObject then
+                    pcall(function() img:SetBrushResourceObject(nil) end)
+                end
+            end
+        end
+        MapUI.NativeFloorImgs = nil
         MapUI.NativeFloorTex = nil
+        MapUI.NativeFloorTexList = nil
         MapUI.NativeBeltsTex = nil
         MapUI.NativeOverlayTex = nil
     end
@@ -4501,6 +4511,16 @@ RefreshStationMapCanvas = function(machinesOnly)
                 end
             end)
         end
+        if MapUI.NativeFloorImgs then
+            for i = 1, #MapUI.NativeFloorImgs do
+                local img = MapUI.NativeFloorImgs[i]
+                if Core.IsValidObj(img) and img.SetBrushResourceObject then
+                    pcall(function() img:SetBrushResourceObject(nil) end)
+                end
+            end
+        end
+        MapUI.NativeFloorImgs = nil
+        MapUI.NativeFloorTexList = nil
         if MapUI.NativeBeltsImg and Core.IsValidObj(MapUI.NativeBeltsImg) then
             pcall(function()
                 if MapUI.NativeBeltsImg.SetBrushResourceObject then
@@ -4770,30 +4790,32 @@ RefreshStationMapCanvas = function(machinesOnly)
         local nativeFloorStarted = false
         if floorGeom and Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
             local myFloorGen = myCanvasGen
-            nativeFloorStarted = Perf.Native.RenderFloorBaseAsync(pc, floorGeom, ViewTransform.gridOriginX, ViewTransform.gridOriginY, CELL_CM,
+            MapUI.NativeFloorImgs = {}
+            MapUI.NativeFloorTexList = {}
+            nativeFloorStarted = Perf.Native.RenderFloorBaseTiledAsync(pc, floorGeom, ViewTransform.gridOriginX, ViewTransform.gridOriginY, CELL_CM, ViewTransform.cx, ViewTransform.cy,
                 function()
                     return (myFloorGen ~= CanvasRenderGen) or (not IsMapOpen()) or (not MapUI) or (not Core.IsValidObj(MapUI.MapCanvas))
                 end,
-                function(tex, minX, minY, spanW, spanH, cppMs, impMs)
+                function(tex, minX, minY, worldW, worldH, cppMs, impMs, isLast)
                     if myFloorGen ~= CanvasRenderGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.MapCanvas) then return end
                     if Core.IsValidObj(tex) then
                         local img = CreateRawFast(PATHS.ImageClass, outer)
                         if Core.IsValidObj(img) then
                             local bx, by = WorldToBaseCanvas(minX, minY)
-                            local bw, bh = spanW * BASE_PX_PER_CM, spanH * BASE_PX_PER_CM
+                            local bw, bh = worldW * BASE_PX_PER_CM, worldH * BASE_PX_PER_CM
                             pcall(function()
                                 img:SetVisibility(3)
                                 if img.SetBrushResourceObject then img:SetBrushResourceObject(tex) end
                             end)
                             local sl = MapUI.MapCanvas:AddChildToCanvas(img)
                             SetCanvasSlot(sl, bx, by, bw, bh, 0.0, 0.0, 2)
-                            MapUI.NativeFloorImg = img
-                            MapUI.NativeFloorTex = tex
-                            if Core.IsValidObj(MapUI.MapInvBox) and MapUI.MapInvBox.InvalidateLayoutAndVolatility then
+                            MapUI.NativeFloorImgs = MapUI.NativeFloorImgs or {}
+                            MapUI.NativeFloorTexList = MapUI.NativeFloorTexList or {}
+                            MapUI.NativeFloorImgs[#MapUI.NativeFloorImgs + 1] = img
+                            MapUI.NativeFloorTexList[#MapUI.NativeFloorTexList + 1] = tex
+                            if isLast and Core.IsValidObj(MapUI.MapInvBox) and MapUI.MapInvBox.InvalidateLayoutAndVolatility then
                                 pcall(function() MapUI.MapInvBox:InvalidateLayoutAndVolatility() end)
                             end
-                            Core.Log(string.format("[StationMapNative] FloorBase+Walls C++=%.1fms import=%.1fms %s",
-                                cppMs or 0.0, impMs or 0.0, Perf.Prof.GetFpsStr()))
                         end
                     end
                 end
