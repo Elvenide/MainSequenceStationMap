@@ -3130,7 +3130,7 @@ local function DrawReplaceIcon(outer, canvas, cx, cy, pxW, pxH, zOrder, outWidge
     local offY = dim * 0.24
     local tipLen = math.max(4.5, dim * 0.30)
 
-    -- Top arrow pointing RIGHT (â†’)
+    -- Top arrow pointing RIGHT (→)
     local b1 = AddBorderFast(outer, canvas, cx - dim * 0.04, cy - offY, barLen, thick, REPLACE_ICON_COL, zOrder)
     if outWidgets and b1 then outWidgets[#outWidgets + 1] = b1 end
     AddMiniChevronAt(outer, canvas, cx + barLen * 0.42, cy - offY, tipLen, thick, 0.0, REPLACE_ICON_COL, zOrder, outWidgets)
@@ -3181,7 +3181,7 @@ UpdateStatusBanner = function(textOverride)
     if Core.IsValidObj(MapUI.ModePillWrap) and Core.IsValidObj(MapUI.ModePillText) then
         local modeMsg = textOverride
         if not modeMsg and InteractionMode == "Paste" then
-            modeMsg = string.format("Pasting %d  (%dÂ°)", #Clipboard, PendingRotationDeg)
+            modeMsg = string.format("Pasting %d  (%d°)", #Clipboard, PendingRotationDeg)
         end
         pcall(function()
             if modeMsg and modeMsg ~= "" then
@@ -4967,12 +4967,16 @@ RefreshStationMapCanvas = function(machinesOnly)
             local myFloorGen = myCanvasGen
             MapUI.NativeFloorImgs = {}
             MapUI.NativeFloorTexList = {}
+            Perf.FloorBaseIncomplete = true
             nativeFloorStarted = Perf.Native.RenderFloorBaseTiledAsync(pc, floorGeom, ViewTransform.gridOriginX, ViewTransform.gridOriginY, CELL_CM, ViewTransform.cx, ViewTransform.cy,
                 function()
                     return (myFloorGen ~= CanvasRenderGen) or (not IsMapOpen()) or (not MapUI) or (not Core.IsValidObj(MapUI.MapCanvas))
                 end,
                 function(tex, minX, minY, worldW, worldH, cppMs, impMs, isLast)
                     if myFloorGen ~= CanvasRenderGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.MapCanvas) then return end
+                    if isLast then
+                        Perf.FloorBaseIncomplete = false
+                    end
                     if Core.IsValidObj(tex) then
                         local img = CreateRawFast(PATHS.ImageClass, outer)
                         if Core.IsValidObj(img) then
@@ -4996,8 +5000,12 @@ RefreshStationMapCanvas = function(machinesOnly)
                 end
             )
             Perf.NativeFloorBaseActive = nativeFloorStarted
+            if not nativeFloorStarted then
+                Perf.FloorBaseIncomplete = false
+            end
         else
             Perf.NativeFloorBaseActive = false
+            Perf.FloorBaseIncomplete = false
         end
         if nativeFloorStarted then
             -- C++ worker thread renders ALL floor rects, open pads, AND smooth anti-aliased walls in 1 UImage!
@@ -5689,7 +5697,7 @@ RefreshStationMapCanvas = function(machinesOnly)
                 local allMachines = StationData.GetAllStationMachines(CurrentStation, curFl.platforms, CurrentWalkFrame) or {}
 
                 -- Fast O(N) address-only diff: stationary machines never move, so we reuse knownByAddr
-                -- and skip machines already known on other floors â€” ONLY calling GetMachineLocalPosAndYaw
+                -- and skip machines already known on other floors — ONLY calling GetMachineLocalPosAndYaw
                 -- on genuinely NEW machines! (Turns a 1,892-machine multi-second scan into <2ms!)
                 local otherFloorAddrs = {}
                 for fIdx, fl in ipairs(CurrentFloors) do
@@ -8522,10 +8530,17 @@ local function OpenStationMap()
         ExecuteInGameThreadAfterFrames(2, function()
             if not IsMapOpen() then return end
             local curFl = CurrentFloors[SelectedFloorIdx]
-            if Perf.ActiveRT and curFl and curFl.walls and #curFl.walls > 0 and Perf.ActiveRT.GetTileCount() == 0 then
+            if Perf.FloorBaseIncomplete then
+                RefreshStationMapCanvas(false)
+            elseif Perf.ActiveRT and curFl and curFl.walls and #curFl.walls > 0 and Perf.ActiveRT.GetTileCount() == 0 then
                 RefreshStationMapCanvas(true)
-            elseif SyncFloorMachinesIncremental then
-                SyncFloorMachinesIncremental()
+            else
+                if OnViewportChangedMachines then
+                    OnViewportChangedMachines()
+                end
+                if SyncFloorMachinesIncremental then
+                    SyncFloorMachinesIncremental()
+                end
             end
         end)
         Core.Log(string.format("[StationMap] Reused cached map window in %.1fms", (os.clock() - tFast) * 1000.0))
@@ -9125,7 +9140,7 @@ local function OpenStationMap()
     local floorOuterVBox = Core.CreateRawWidget(PATHS.VerticalBoxClass, outer)
     local floorInnerVBox = Core.CreateRawWidget(PATHS.VerticalBoxClass, outer)
     local floorSlotsBox = Core.CreateRawWidget(PATHS.VerticalBoxClass, outer)
-    local floorUpWrap, floorUpBtn, floorUpText = CreateLabeledButton(win, pc, outer, "â†‘", 15, 60.0, 30.0, btnBgDark, COLORS.PlayerLocal, function()
+    local floorUpWrap, floorUpBtn, floorUpText = CreateLabeledButton(win, pc, outer, "↑", 15, 60.0, 30.0, btnBgDark, COLORS.PlayerLocal, function()
         ExecuteInGameThreadWithDelay(10, function()
             local total = #CurrentFloors
             if total > FLOOR_PAGE_SIZE and FloorPageTopIdx and FloorPageTopIdx < total then
@@ -9134,7 +9149,7 @@ local function OpenStationMap()
             end
         end)
     end)
-    local floorDownWrap, floorDownBtn, floorDownText = CreateLabeledButton(win, pc, outer, "â†“", 15, 60.0, 30.0, btnBgDark, COLORS.PlayerLocal, function()
+    local floorDownWrap, floorDownBtn, floorDownText = CreateLabeledButton(win, pc, outer, "↓", 15, 60.0, 30.0, btnBgDark, COLORS.PlayerLocal, function()
         ExecuteInGameThreadWithDelay(10, function()
             local minTop = math.min(#CurrentFloors, FLOOR_PAGE_SIZE)
             if FloorPageTopIdx and FloorPageTopIdx > minTop then

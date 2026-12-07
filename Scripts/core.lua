@@ -3,7 +3,7 @@
 
 local Core = {}
 
-Core.VERSION = "0.2.0"
+Core.VERSION = "0.2.1"
 Core.DEBUG_DIAG = false
 
 -- Shared Unreal Engine UMG enum constants (replaces magic integer literals across features)
