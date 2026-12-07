@@ -653,41 +653,33 @@ namespace SMNative
     }
 } // namespace SMNative
 
-class StationMapCppMod : public RC::CppUserModBase
+static void OnLuaStartSelf(RC::CppUserModBase*,
+                           RC::LuaMadeSimple::Lua& lua,
+                           RC::LuaMadeSimple::Lua& main_lua,
+                           RC::LuaMadeSimple::Lua& async_lua,
+                           RC::LuaMadeSimple::Lua* hook_lua)
 {
-  public:
-    StationMapCppMod() : RC::CppUserModBase()
+    SMNative::RegisterAllFunctions(lua);
+    SMNative::RegisterAllFunctions(main_lua);
+    SMNative::RegisterAllFunctions(async_lua);
+    if (hook_lua)
     {
-        ModName = L"ElvenidesStationMap";
-        ModVersion = L"0.1.0";
-        ModDescription = L"Native C++ scanner & off-thread rasterizer for Elvenide's Station Map";
-        ModAuthors = L"Elvenide";
-        ModIntendedSDKVersion = L"2.6";
-
-        register_on_lua_start(&StationMapCppMod::OnLuaStartSelf);
+        SMNative::RegisterAllFunctions(*hook_lua);
     }
+}
 
-    ~StationMapCppMod() override = default;
-
-    static void OnLuaStartSelf(RC::CppUserModBase*,
-                               RC::LuaMadeSimple::Lua& lua,
-                               RC::LuaMadeSimple::Lua& main_lua,
-                               RC::LuaMadeSimple::Lua& async_lua,
-                               RC::LuaMadeSimple::Lua* hook_lua)
-    {
-        SMNative::RegisterAllFunctions(lua);
-        SMNative::RegisterAllFunctions(main_lua);
-        SMNative::RegisterAllFunctions(async_lua);
-        if (hook_lua)
-        {
-            SMNative::RegisterAllFunctions(*hook_lua);
-        }
-    }
-};
-
+// Allocate RC::CppUserModBase directly (no subclassing!) so UE4SS.dll's own
+// constructor installs UE4SS.dll's real 14-slot vtable into the object.
 SM_MOD_EXPORT RC::CppUserModBase* start_mod()
 {
-    return new StationMapCppMod();
+    auto* mod = new RC::CppUserModBase();
+    mod->ModName = L"ElvenidesStationMap";
+    mod->ModVersion = L"0.1.0";
+    mod->ModDescription = L"Native C++ scanner & off-thread rasterizer for Elvenide's Station Map";
+    mod->ModAuthors = L"Elvenide";
+    mod->ModIntendedSDKVersion = L"2.6";
+    mod->attach_on_lua_start(&OnLuaStartSelf);
+    return mod;
 }
 
 SM_MOD_EXPORT void uninstall_mod(RC::CppUserModBase* mod)

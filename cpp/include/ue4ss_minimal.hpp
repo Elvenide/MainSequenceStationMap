@@ -72,5 +72,11 @@ namespace RC
 
       protected:
         RC_UE4SS_API void register_on_lua_start(ModEvent_OnLuaStartSelf);
+
+      public:
+        void attach_on_lua_start(ModEvent_OnLuaStartSelf cb)
+        {
+            register_on_lua_start(cb);
+        }
     };
 } // namespace RC
