@@ -256,11 +256,13 @@ function Native.RenderFloorBaseTiledAsync(worldCtx, floorGeom, gridOriginX, grid
     local wList = floorGeom.walls or {}
     if #frList == 0 and #opList == 0 and #wList == 0 then return false end
 
-    local TILE_CM = 6400.0
-    local PX_PER_CM = 0.24 -- 24 px/cell -> 1536x1536px per 64m tile (razor sharp at any zoom!)
+    local TILE_CM = 4800.0
+    local PX_PER_CM = 0.32 -- 32 px/cell -> 1536x1536px per 48m tile (razor sharp even zoomed in!)
     local TILE_PX = math.floor(TILE_CM * PX_PER_CM + 0.5)
     local TILE_WORLD = TILE_PX / PX_PER_CM
     local tileMap = {}
+    nextFileSeq = nextFileSeq + 1
+    local runSeq = nextFileSeq
 
     local function ensureTile(tx, ty)
         local k = tx .. "," .. ty
@@ -353,7 +355,7 @@ function Native.RenderFloorBaseTiledAsync(worldCtx, floorGeom, gridOriginX, grid
                 table.concat(wParts, ";"),
             }, ";")
 
-            local outPath = string.format("%s\\elvenide_smap_ftile_%d_%d.png", Native.GetTempDir(), t.tx, t.ty)
+            local outPath = string.format("%s\\elvenide_smap_ftile_%d_%d_%d.png", Native.GetTempDir(), runSeq % 4, t.tx, t.ty)
             local okS, jobId = pcall(SMNative_StartRenderFloor, outPath, TILE_PX, TILE_PX, t.minX, t.minY, PX_PER_CM, blob)
             if okS and jobId and jobId > 0 then
                 inFlight[#inFlight + 1] = { jobId = jobId, outPath = outPath, t = t }

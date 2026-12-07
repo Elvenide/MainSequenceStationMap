@@ -300,8 +300,8 @@ namespace SMNative
                 const ColorRGBA colModBdr  = MakeColor(0.760f, 0.840f, 0.940f, 0.98f);
                 const ColorRGBA colWallBdr = MakeColor(0.880f, 0.930f, 0.985f, 1.00f);
                 const ColorRGBA colWallFil = MakeColor(0.013f, 0.017f, 0.023f, 1.00f);
-                const ColorRGBA colGridMin = MakeColor(0.260f, 0.330f, 0.420f, 0.34f);
-                const ColorRGBA colGridMaj = MakeColor(0.380f, 0.480f, 0.600f, 0.58f);
+                const ColorRGBA colGridMin = MakeColor(0.260f, 0.330f, 0.420f, 0.22f);
+                const ColorRGBA colGridMaj = MakeColor(0.400f, 0.500f, 0.630f, 0.54f);
 
                 // 1. Floor backgrounds
                 uint32_t nFR = 0;
@@ -325,11 +325,11 @@ namespace SMNative
                         if (!rd.ReadFloat(cx) || !rd.ReadFloat(cy) || !rd.ReadFloat(w) || !rd.ReadFloat(h)) break;
                         float pxW = w * pxPerCm, pxH = h * pxPerCm;
                         cv.FillRectAA(toPxX(cx), toPxY(cy), pxW, pxH, colModFill);
-                        cv.DrawRectOutline(toPxX(cx), toPxY(cy), pxW, pxH, std::max(2.0f, 5.0f * (pxPerCm / 0.48f)), colModBdr);
+                        cv.DrawRectOutline(toPxX(cx), toPxY(cy), pxW, pxH, std::max(2.5f, 5.5f * (pxPerCm / 0.48f)), colModBdr);
                     }
                 }
 
-                // 3. Crisp grid lines (always visible at 1-cell minor + 4-cell major)
+                // 3. Crisp grid lines (2px minor / 3px major at 32px/cell prevents moire drop-out when zoomed out!)
                 if (drawGrid && cellCm > 1.0f)
                 {
                     float maxX = minX + static_cast<float>(widthPx) / pxPerCm;
@@ -340,19 +340,21 @@ namespace SMNative
                     int r1 = static_cast<int>(std::ceil((maxY - gridOriginY) / cellCm));
                     float cellPx = cellCm * pxPerCm;
                     int step = (cellPx >= 4.0f) ? 1 : 4;
+                    float minTh = (cellPx >= 24.0f) ? 2.0f : 1.0f;
+                    float majTh = (cellPx >= 24.0f) ? 3.0f : 2.0f;
                     for (int c = c0; c <= c1; ++c)
                     {
                         if ((c % step) != 0) continue;
                         bool maj = ((c % 4) == 0);
                         float x = toPxX(gridOriginX + static_cast<float>(c) * cellCm);
-                        cv.FillRectAA(x, static_cast<float>(heightPx) * 0.5f, maj ? 2.0f : 1.0f, static_cast<float>(heightPx), maj ? colGridMaj : colGridMin);
+                        cv.FillRectAA(x, static_cast<float>(heightPx) * 0.5f, maj ? majTh : minTh, static_cast<float>(heightPx), maj ? colGridMaj : colGridMin);
                     }
                     for (int r = r0; r <= r1; ++r)
                     {
                         if ((r % step) != 0) continue;
                         bool maj = ((r % 4) == 0);
                         float y = toPxY(gridOriginY + static_cast<float>(r) * cellCm);
-                        cv.FillRectAA(static_cast<float>(widthPx) * 0.5f, y, static_cast<float>(widthPx), maj ? 2.0f : 1.0f, maj ? colGridMaj : colGridMin);
+                        cv.FillRectAA(static_cast<float>(widthPx) * 0.5f, y, static_cast<float>(widthPx), maj ? majTh : minTh, maj ? colGridMaj : colGridMin);
                     }
                 }
 
