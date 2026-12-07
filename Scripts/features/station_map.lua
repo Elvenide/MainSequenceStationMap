@@ -4697,15 +4697,14 @@ RefreshStationMapCanvas = function(machinesOnly)
                             gridImg:SetBrushResourceObject(gridRT)
                         end
                         local tileDim = BASE_CELL_PX * 8.0
-                        if gridImg.SetBrushSize then
-                            gridImg:SetBrushSize({ X = tileDim, Y = tileDim })
-                        elseif gridImg.SetDesiredSizeOverride then
-                            gridImg:SetDesiredSizeOverride({ X = tileDim, Y = tileDim })
+                        if type(gridImg.SetDesiredSizeOverride) == "function" then
+                            pcall(function() gridImg:SetDesiredSizeOverride({ X = tileDim, Y = tileDim }) end)
                         end
                         local br = gridImg.Brush
                         if not br then return false end
+                        pcall(function() br.ImageSize = { X = tileDim, Y = tileDim } end)
                         pcall(function() br.Tiling = 2 end) -- ESlateBrushTileType::Both
-                        if gridImg.SetBrush then
+                        if type(gridImg.SetBrush) == "function" then
                             pcall(function() gridImg:SetBrush(br) end)
                         end
                         local gs = MapUI.MapCanvas:AddChildToCanvas(gridImg)

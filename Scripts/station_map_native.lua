@@ -63,19 +63,19 @@ function Native.BuildFloorGeometry(floor)
     local plats = floor.platforms or {}
     local walls = floor.walls or {}
 
-    local pParts = { string.pack("<I4", #plats) }
+    local pParts = { tostring(#plats) }
     for i = 1, #plats do
         local b = plats[i].bounds
-        pParts[#pParts + 1] = string.pack("<ffff", b.cx or 0.0, b.cy or 0.0, b.ex or 600.0, b.ey or 600.0)
+        pParts[#pParts + 1] = string.format("%.2f,%.2f,%.2f,%.2f", b.cx or 0.0, b.cy or 0.0, b.ex or 600.0, b.ey or 600.0)
     end
-    local pBlob = table.concat(pParts)
+    local pBlob = table.concat(pParts, ";")
 
-    local wParts = { string.pack("<I4", #walls) }
+    local wParts = { tostring(#walls) }
     for i = 1, #walls do
         local w = walls[i]
-        wParts[#wParts + 1] = string.pack("<ffffff", w.minX or 0.0, w.maxX or 0.0, w.minY or 0.0, w.maxY or 0.0, w.minZ or 0.0, w.maxZ or 0.0)
+        wParts[#wParts + 1] = string.format("%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", w.minX or 0.0, w.maxX or 0.0, w.minY or 0.0, w.maxY or 0.0, w.minZ or 0.0, w.maxZ or 0.0)
     end
-    local wBlob = table.concat(wParts)
+    local wBlob = table.concat(wParts, ";")
 
     local t0 = os.clock()
     local ok, resBlob = pcall(SMNative_BuildFloorGeometry, pBlob, wBlob)
@@ -141,11 +141,11 @@ function Native.RenderOverlayAsync(worldCtx, deletes, ghosts, selected, cellCm, 
         for i = 1, #deletes do
             local d = deletes[i]
             nD = nD + 1
-            delParts[#delParts + 1] = string.pack("<ffff", d.x, d.y, d.w, d.h)
+            delParts[#delParts + 1] = string.format("%.1f,%.1f,%.1f,%.1f", d.x, d.y, d.w, d.h)
             expand(d.x, d.y, d.w * 0.5, d.h * 0.5)
             if d.pairX and d.pairY then
                 nD = nD + 1
-                delParts[#delParts + 1] = string.pack("<ffff", d.pairX, d.pairY, d.w, d.h)
+                delParts[#delParts + 1] = string.format("%.1f,%.1f,%.1f,%.1f", d.pairX, d.pairY, d.w, d.h)
                 expand(d.pairX, d.pairY, d.w * 0.5, d.h * 0.5)
             end
         end
@@ -159,14 +159,14 @@ function Native.RenderOverlayAsync(worldCtx, deletes, ghosts, selected, cellCm, 
             local g = ghosts[i]
             local flags = (g.isReplace and 1 or 0) + (g.isConveyor and 2 or 0)
             nG = nG + 1
-            ghParts[#ghParts + 1] = string.pack("<fffffB", g.x, g.y, g.w, g.h, g.yaw or 0.0, flags)
+            ghParts[#ghParts + 1] = string.format("%.1f,%.1f,%.1f,%.1f,%.1f,%d", g.x, g.y, g.w, g.h, g.yaw or 0.0, flags)
             expand(g.x, g.y, g.w * 0.5, g.h * 0.5)
             if g.pairX and g.pairY then
                 nG = nG + 1
-                ghParts[#ghParts + 1] = string.pack("<fffffB", g.pairX, g.pairY, g.w, g.h, g.yaw or 0.0, flags)
+                ghParts[#ghParts + 1] = string.format("%.1f,%.1f,%.1f,%.1f,%.1f,%d", g.pairX, g.pairY, g.w, g.h, g.yaw or 0.0, flags)
                 expand(g.pairX, g.pairY, g.w * 0.5, g.h * 0.5)
                 nGL = nGL + 1
-                linkParts[#linkParts + 1] = string.pack("<ffffB", g.x, g.y, g.pairX, g.pairY, g.isReplace and 1 or 0)
+                linkParts[#linkParts + 1] = string.format("%.1f,%.1f,%.1f,%.1f,%d", g.x, g.y, g.pairX, g.pairY, g.isReplace and 1 or 0)
             end
         end
     end
@@ -177,11 +177,11 @@ function Native.RenderOverlayAsync(worldCtx, deletes, ghosts, selected, cellCm, 
         for i = 1, #selected do
             local s = selected[i]
             nS = nS + 1
-            selParts[#selParts + 1] = string.pack("<ffff", s.x, s.y, s.w, s.h)
+            selParts[#selParts + 1] = string.format("%.1f,%.1f,%.1f,%.1f", s.x, s.y, s.w, s.h)
             expand(s.x, s.y, s.w * 0.5, s.h * 0.5)
             if s.pairX and s.pairY then
                 nS = nS + 1
-                selParts[#selParts + 1] = string.pack("<ffff", s.pairX, s.pairY, s.w, s.h)
+                selParts[#selParts + 1] = string.format("%.1f,%.1f,%.1f,%.1f", s.pairX, s.pairY, s.w, s.h)
                 expand(s.pairX, s.pairY, s.w * 0.5, s.h * 0.5)
             end
         end
@@ -205,11 +205,11 @@ function Native.RenderOverlayAsync(worldCtx, deletes, ghosts, selected, cellCm, 
     local heightPx = math.max(32, math.min(2048, math.ceil(spanH * pxPerCm)))
 
     local blob = table.concat({
-        string.pack("<I4", nD), table.concat(delParts),
-        string.pack("<I4", nG), table.concat(ghParts),
-        string.pack("<I4", nGL), table.concat(linkParts),
-        string.pack("<I4", nS), table.concat(selParts),
-    })
+        tostring(nD), table.concat(delParts, ";"),
+        tostring(nG), table.concat(ghParts, ";"),
+        tostring(nGL), table.concat(linkParts, ";"),
+        tostring(nS), table.concat(selParts, ";"),
+    }, ";")
 
     local outPath = Native.MakeTempPngPath("overlay")
     local okStart, jobId = pcall(SMNative_StartRenderOverlay, outPath, widthPx, heightPx, minX, minY, pxPerCm, blob)
@@ -264,24 +264,24 @@ function Native.RenderFloorBaseAsync(worldCtx, floorGeom, gridOriginX, gridOrigi
     local wList = floorGeom.walls or {}
     if #frList == 0 and #opList == 0 and #wList == 0 then return false end
 
-    local frParts = { string.pack("<I4", #frList) }
+    local frParts = { tostring(#frList) }
     for i = 1, #frList do
         local r = frList[i]
-        frParts[#frParts + 1] = string.pack("<ffff", r.cx, r.cy, r.w, r.h)
+        frParts[#frParts + 1] = string.format("%.1f,%.1f,%.1f,%.1f", r.cx, r.cy, r.w, r.h)
         expand(r.cx, r.cy, r.w * 0.5, r.h * 0.5)
     end
 
-    local opParts = { string.pack("<I4", #opList) }
+    local opParts = { tostring(#opList) }
     for i = 1, #opList do
         local p = opList[i]
-        opParts[#opParts + 1] = string.pack("<ffff", p.cx, p.cy, p.w, p.h)
+        opParts[#opParts + 1] = string.format("%.1f,%.1f,%.1f,%.1f", p.cx, p.cy, p.w, p.h)
         expand(p.cx, p.cy, p.w * 0.5, p.h * 0.5)
     end
 
-    local wParts = { string.pack("<I4", #wList) }
+    local wParts = { tostring(#wList) }
     for i = 1, #wList do
         local w = wList[i]
-        wParts[#wParts + 1] = string.pack("<fffff", w.cx, w.cy, w.w, w.h, w.angleDeg or 0.0)
+        wParts[#wParts + 1] = string.format("%.1f,%.1f,%.1f,%.1f,%.2f", w.cx, w.cy, w.w, w.h, w.angleDeg or 0.0)
         local rad = math.rad(w.angleDeg or 0.0)
         local ca, sa = math.abs(math.cos(rad)), math.abs(math.sin(rad))
         expand(w.cx, w.cy, (w.w * ca + w.h * sa) * 0.5 + 30.0, (w.w * sa + w.h * ca) * 0.5 + 30.0)
@@ -300,12 +300,11 @@ function Native.RenderFloorBaseAsync(worldCtx, floorGeom, gridOriginX, gridOrigi
     local heightPx = math.max(64, math.min(4096, math.ceil(spanH * pxPerCm)))
 
     local blob = table.concat({
-        string.pack("<fffB", gridOriginX or 0.0, gridOriginY or 0.0, cellCm or 100.0, 0),
-        table.concat(frParts),
-        table.concat(opParts),
-        table.concat(wParts),
-        string.pack("<I4I4I4", 0, 0, 0), -- belts, links, ports (rendered in machine layer)
-    })
+        string.format("%.1f,%.1f,%.1f,0", gridOriginX or 0.0, gridOriginY or 0.0, cellCm or 100.0),
+        table.concat(frParts, ";"),
+        table.concat(opParts, ";"),
+        table.concat(wParts, ";"),
+    }, ";")
 
     local outPath = Native.MakeTempPngPath("floor")
     local okStart, jobId = pcall(SMNative_StartRenderFloor, outPath, widthPx, heightPx, minX, minY, pxPerCm, blob)
