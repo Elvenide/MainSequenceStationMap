@@ -1,5 +1,6 @@
 # Local user configuration (never commit user-specific keybinds/settings)
 config.json
+cpp/build/
 
 # Logs and temporary files
 *.log

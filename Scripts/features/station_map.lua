@@ -170,6 +170,7 @@ local RenderedPorts = {}     -- unconnected item ports: { idx, x, y, halfW, half
 -- Consolidated performance state & helpers (single local table to stay well under Lua's 200-local limit)
 Perf = {
     RT = require("station_map_rt"),
+    Native = require("station_map_native"),
     ActiveRT = nil,
     FloorRTCache = {},          -- floorIdx -> cached RT floor state for instant <1ms floor switching (3-floor LRU cap)
     FloorRTCacheStation = nil,  -- station address string owning FloorRTCache
@@ -373,6 +374,16 @@ end
 
 function Perf.DestroyActiveRT()
     Perf.LastPendingSig = nil
+    if MapUI then
+        for _, k in ipairs({ "GridTileImg", "NativeFloorImg", "NativeOverlayImg" }) do
+            local img = MapUI[k]
+            if Core.IsValidObj(img) and img.SetBrushResourceObject then
+                pcall(function() img:SetBrushResourceObject(nil) end)
+            end
+        end
+        MapUI.NativeFloorTex = nil
+        MapUI.NativeOverlayTex = nil
+    end
     if MapUI and Core.IsValidObj(MapUI.GridTileImg) then
         pcall(function()
             if MapUI.GridTileImg.SetBrushResourceObject then
@@ -3994,7 +4005,129 @@ function Perf.DrawSingleDeleteMark(outer, dm, compactDel)
     end
 end
 
+function Perf.RefreshNativeOverlay(onDone)
+    if not (Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable()) then return false end
+    if not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then return false end
+    local floor = CurrentFloors[SelectedFloorIdx]
+    if not floor then return false end
+
+    Perf.NativeOverlayGen = (Perf.NativeOverlayGen or 0) + 1
+    local myGen = Perf.NativeOverlayGen
+    local floorZ = floor.z or 0.0
+
+    local delItems = {}
+    for _, dm in pairs(PendingDeletes) do
+        if math.abs((dm.z or floorZ) - floorZ) <= 250.0 then
+            local rx, ry = GetRotatedCellDims(dm.cellsX or 1, dm.cellsY or 1, dm.yaw or 0)
+            delItems[#delItems + 1] = {
+                x = dm.x, y = dm.y, pairX = dm.pairX, pairY = dm.pairY,
+                w = rx * CELL_CM, h = ry * CELL_CM,
+            }
+        end
+    end
+
+    local ghostItems = {}
+    for i = 1, #PendingGhosts do
+        local gp = PendingGhosts[i]
+        if gp and math.abs((gp.z or floorZ) - floorZ) <= 250.0 then
+            local rx, ry = GetRotatedCellDims(gp.cellsX or 1, gp.cellsY or 1, gp.yaw or 0)
+            ghostItems[#ghostItems + 1] = {
+                x = gp.x, y = gp.y, pairX = gp.pairX, pairY = gp.pairY,
+                w = rx * CELL_CM, h = ry * CELL_CM,
+                yaw = gp.yaw or 0.0,
+                isReplace = gp.isReplace == true,
+                isConveyor = (gp.cat == "Conveyor"),
+            }
+        end
+    end
+
+    local selItems = {}
+    for i = 1, #RenderedMachines do
+        local rm = RenderedMachines[i]
+        if SelectedMachines[rm.addr] ~= nil then
+            local rx, ry = GetRotatedCellDims(rm.cellsX or 1, rm.cellsY or 1, rm.yaw or 0)
+            selItems[#selItems + 1] = {
+                x = rm.x, y = rm.y, pairX = rm.pairX, pairY = rm.pairY,
+                w = rx * CELL_CM, h = ry * CELL_CM,
+            }
+        end
+    end
+    for _, gp in pairs(SelectedGhosts) do
+        if math.abs((gp.z or floorZ) - floorZ) <= 250.0 then
+            local rx, ry = GetRotatedCellDims(gp.cellsX or 1, gp.cellsY or 1, gp.yaw or 0)
+            selItems[#selItems + 1] = {
+                x = gp.x, y = gp.y, pairX = gp.pairX, pairY = gp.pairY,
+                w = rx * CELL_CM, h = ry * CELL_CM,
+            }
+        end
+    end
+
+    local outer = Core.GetWidgetOuter(MapUI.Window)
+    local okStarted = Perf.Native.RenderOverlayAsync(MapUI.PC, delItems, ghostItems, selItems, CELL_CM,
+        function()
+            return (myGen ~= Perf.NativeOverlayGen) or (not IsMapOpen()) or (not MapUI) or (not Core.IsValidObj(MapUI.SelectionCanvas))
+        end,
+        function(tex, minX, minY, spanW, spanH, cppMs, impMs)
+            if myGen ~= Perf.NativeOverlayGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then return end
+            if not Core.IsValidObj(tex) then
+                if Core.IsValidObj(MapUI.NativeOverlayImg) then
+                    pcall(function()
+                        if MapUI.NativeOverlayImg.SetBrushResourceObject then MapUI.NativeOverlayImg:SetBrushResourceObject(nil) end
+                        MapUI.NativeOverlayImg:SetVisibility(1)
+                    end)
+                end
+                MapUI.NativeOverlayTex = nil
+                Perf.InvalidateSelectionCache()
+                if type(onDone) == "function" then onDone() end
+                return
+            end
+
+            if not Core.IsValidObj(MapUI.NativeOverlayImg) then
+                if MapUI.NativeOverlayImg and Core.IsValidObj(MapUI.NativeOverlayImg) then
+        pcall(function()
+            if MapUI.NativeOverlayImg.SetBrushResourceObject then
+                MapUI.NativeOverlayImg:SetBrushResourceObject(nil)
+            end
+        end)
+    end
+    MapUI.NativeOverlayImg = nil
+    MapUI.NativeOverlaySlot = nil
+    MapUI.NativeOverlayTex = nil
+    ClearCanvasChildren(MapUI.SelectionCanvas)
+                local img = CreateRawFast(PATHS.ImageClass, outer)
+                if Core.IsValidObj(img) then
+                    pcall(function() img:SetVisibility(3) end)
+                    local sl = MapUI.SelectionCanvas:AddChildToCanvas(img)
+                    MapUI.NativeOverlayImg = img
+                    MapUI.NativeOverlaySlot = sl
+                end
+            end
+            if Core.IsValidObj(MapUI.NativeOverlayImg) and Core.IsValidObj(MapUI.NativeOverlaySlot) then
+                local bx, by = WorldToBaseCanvas(minX, minY)
+                local bw, bh = spanW * BASE_PX_PER_CM, spanH * BASE_PX_PER_CM
+                pcall(function()
+                    if MapUI.NativeOverlayImg.SetBrushResourceObject then
+                        MapUI.NativeOverlayImg:SetBrushResourceObject(tex)
+                    end
+                    MapUI.NativeOverlayImg:SetVisibility(3)
+                    SetCanvasSlot(MapUI.NativeOverlaySlot, bx, by, bw, bh, 0.0, 0.0, 10)
+                end)
+                MapUI.NativeOverlayTex = tex
+            end
+            Perf.InvalidateSelectionCache()
+            Core.Log(string.format("[StationMapNative] Overlay C++=%.1fms import=%.1fms dels=%d ghosts=%d sel=%d %s",
+                cppMs or 0.0, impMs or 0.0, #delItems, #ghostItems, #selItems, Perf.Prof.GetFpsStr()))
+            if type(onDone) == "function" then onDone() end
+        end
+    )
+    return okStarted
+end
+
 function Perf.RemoveGhostWidgets(idSet)
+    if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+        Perf.RefreshNativeOverlay()
+        return
+    end
     if not Perf.GhostWidgetsById or not idSet then return end
     for gid, _ in pairs(idSet) do
         local wList = Perf.GhostWidgetsById[gid]
@@ -4009,6 +4142,10 @@ function Perf.RemoveGhostWidgets(idSet)
 end
 
 function Perf.RemoveDeleteWidgets(addrSet)
+    if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+        Perf.RefreshNativeOverlay()
+        return
+    end
     if not Perf.DeleteWidgetsByAddr or not addrSet then return end
     for addr, _ in pairs(addrSet) do
         local wList = Perf.DeleteWidgetsByAddr[addr]
@@ -4023,6 +4160,10 @@ function Perf.RemoveDeleteWidgets(addrSet)
 end
 
 function Perf.AddDeleteWidgets(newDeletes)
+    if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+        Perf.RefreshNativeOverlay()
+        return
+    end
     if not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) or not newDeletes or #newDeletes == 0 then return end
     local floor = CurrentFloors[SelectedFloorIdx]
     if not floor then return end
@@ -4074,6 +4215,10 @@ function Perf.AddDeleteWidgets(newDeletes)
 end
 
 local function AppendGhostsToSelectionCanvas(newGhosts, onDone)
+    if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+        Perf.RefreshNativeOverlay(onDone)
+        return
+    end
     if not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) or not newGhosts or #newGhosts == 0 then
         if type(onDone) == "function" then onDone() end
         return
@@ -4139,6 +4284,12 @@ end
 
 local function RefreshSelectionLayer(selectionOnly)
     if not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then return end
+    if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+        Perf.RefreshNativeOverlay()
+        if not selectionOnly then UpdateActionBar() end
+        UpdateStatusBanner()
+        return
+    end
     local floor = CurrentFloors[SelectedFloorIdx]
     if not floor then return end
     local outer = Core.GetWidgetOuter(MapUI.Window)
@@ -4244,6 +4395,16 @@ local function RefreshSelectionLayer(selectionOnly)
     Perf.SelHighlightWidgets = {}
     Perf.GhostWidgetsById = {}
     Perf.DeleteWidgetsByAddr = {}
+    if MapUI.NativeOverlayImg and Core.IsValidObj(MapUI.NativeOverlayImg) then
+        pcall(function()
+            if MapUI.NativeOverlayImg.SetBrushResourceObject then
+                MapUI.NativeOverlayImg:SetBrushResourceObject(nil)
+            end
+        end)
+    end
+    MapUI.NativeOverlayImg = nil
+    MapUI.NativeOverlaySlot = nil
+    MapUI.NativeOverlayTex = nil
     ClearCanvasChildren(MapUI.SelectionCanvas)
 
     local delList = {}
@@ -4332,8 +4493,17 @@ RefreshStationMapCanvas = function(machinesOnly)
                 end
             end)
         end
+        if MapUI.NativeFloorImg and Core.IsValidObj(MapUI.NativeFloorImg) then
+            pcall(function()
+                if MapUI.NativeFloorImg.SetBrushResourceObject then
+                    MapUI.NativeFloorImg:SetBrushResourceObject(nil)
+                end
+            end)
+        end
         MapUI.GridTileImg = nil
         MapUI.GridTileRT = nil
+        MapUI.NativeFloorImg = nil
+        MapUI.NativeFloorTex = nil
         ClearCanvasChildren(MapUI.MapCanvas)
         RenderedGridLines = {}
         LastGridTier = nil
@@ -4358,6 +4528,16 @@ RefreshStationMapCanvas = function(machinesOnly)
         Perf.DestroyActiveRT()
         ClearCanvasChildren(mCanvas)
     end
+    if MapUI.NativeOverlayImg and Core.IsValidObj(MapUI.NativeOverlayImg) then
+        pcall(function()
+            if MapUI.NativeOverlayImg.SetBrushResourceObject then
+                MapUI.NativeOverlayImg:SetBrushResourceObject(nil)
+            end
+        end)
+    end
+    MapUI.NativeOverlayImg = nil
+    MapUI.NativeOverlaySlot = nil
+    MapUI.NativeOverlayTex = nil
     ClearCanvasChildren(MapUI.SelectionCanvas)
     ClearCanvasChildren(MapUI.IconCanvas)
     RenderedMachines = {}
@@ -4577,7 +4757,44 @@ RefreshStationMapCanvas = function(machinesOnly)
         local tRects0 = os.clock()
         local deferredFloorRects = {}
         local fRectIdx = 1
-        if floorGeom then
+        local nativeFloorStarted = false
+        if floorGeom and Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+            local myFloorGen = myCanvasGen
+            nativeFloorStarted = Perf.Native.RenderFloorBaseAsync(pc, floorGeom, ViewTransform.gridOriginX, ViewTransform.gridOriginY, CELL_CM,
+                function()
+                    return (myFloorGen ~= CanvasRenderGen) or (not IsMapOpen()) or (not MapUI) or (not Core.IsValidObj(MapUI.MapCanvas))
+                end,
+                function(tex, minX, minY, spanW, spanH, cppMs, impMs)
+                    if myFloorGen ~= CanvasRenderGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.MapCanvas) then return end
+                    if Core.IsValidObj(tex) then
+                        local img = CreateRawFast(PATHS.ImageClass, outer)
+                        if Core.IsValidObj(img) then
+                            local bx, by = WorldToBaseCanvas(minX, minY)
+                            local bw, bh = spanW * BASE_PX_PER_CM, spanH * BASE_PX_PER_CM
+                            pcall(function()
+                                img:SetVisibility(3)
+                                if img.SetBrushResourceObject then img:SetBrushResourceObject(tex) end
+                            end)
+                            local sl = MapUI.MapCanvas:AddChildToCanvas(img)
+                            SetCanvasSlot(sl, bx, by, bw, bh, 0.0, 0.0, 2)
+                            MapUI.NativeFloorImg = img
+                            MapUI.NativeFloorTex = tex
+                            if Core.IsValidObj(MapUI.MapInvBox) and MapUI.MapInvBox.InvalidateLayoutAndVolatility then
+                                pcall(function() MapUI.MapInvBox:InvalidateLayoutAndVolatility() end)
+                            end
+                            Core.Log(string.format("[StationMapNative] FloorBase+Walls C++=%.1fms import=%.1fms %s",
+                                cppMs or 0.0, impMs or 0.0, Perf.Prof.GetFpsStr()))
+                        end
+                    end
+                end
+            )
+            Perf.NativeFloorBaseActive = nativeFloorStarted
+        else
+            Perf.NativeFloorBaseActive = false
+        end
+        if nativeFloorStarted then
+            -- C++ worker thread renders ALL floor rects, open pads, AND smooth anti-aliased walls in 1 UImage!
+        elseif floorGeom then
             local frList = floorGeom.floorRects
             local syncLimit = math.min(#frList, 6)
             for i = 1, syncLimit do
@@ -4769,7 +4986,10 @@ RefreshStationMapCanvas = function(machinesOnly)
                 end
             end
             local tWAdd0 = os.clock()
-            if rtGeom and rtGeom.walls and #rtGeom.walls > 0 then
+            if Perf.NativeFloorBaseActive then
+                -- Smooth anti-aliased walls are already rendered by the C++ FloorBase UImage;
+                -- skipping rtFloor.AddWall avoids allocating ~120 empty wall-only RT tiles!
+            elseif rtGeom and rtGeom.walls and #rtGeom.walls > 0 then
                 for i = 1, #rtGeom.walls do
                     local w = rtGeom.walls[i]
                     rtFloor.AddWall(w.cx, w.cy, math.max(12.0, w.w), math.max(12.0, w.h), deferWallDirty, w.angleDeg)

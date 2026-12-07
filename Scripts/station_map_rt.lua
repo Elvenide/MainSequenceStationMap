@@ -5,6 +5,7 @@
 -- 100% save-safe, zero cooked assets, automatic fallback to UMG if BeginDrawCanvasToRenderTarget is unavailable.
 
 local Core = require("core")
+local Native = require("station_map_native")
 local StationData = require("station_data")
 
 local RT = {}
@@ -2047,6 +2048,10 @@ end
 -- Computes exact interior floor fill rectangles via LOCAL per-platform exterior BFS flood-fill
 -- (immune to cross-station dock/airlock leaks!) + greedy 2D meshing, open-air dock pads, and smoothed walls.
 function RT.BuildFloorGeometry(floor)
+    if Native and Native.IsAvailable and Native.IsAvailable() then
+        local nRes = Native.BuildFloorGeometry(floor)
+        if nRes then return nRes end
+    end
     local st = CreateFloorGeometryState(floor)
     if st.done then return st.result end
     return st.runAll()
@@ -2054,6 +2059,13 @@ end
 
 -- Time-sliced async version of BuildFloorGeometry so large stations never hitch before drawing starts.
 function RT.BuildFloorGeometryAsync(floor, onDone, isCancelled)
+    if Native and Native.IsAvailable and Native.IsAvailable() then
+        local nRes = Native.BuildFloorGeometry(floor)
+        if nRes then
+            if type(onDone) == "function" then onDone(nRes) end
+            return
+        end
+    end
     local tInit0 = os.clock()
     local st = CreateFloorGeometryState(floor)
     local initMs = (os.clock() - tInit0) * 1000.0
