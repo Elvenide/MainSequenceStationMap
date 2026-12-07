@@ -3637,12 +3637,17 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
     local pool = EnsureDynOverlayPool(outer, pc)
 
     -- 1. Box-select live marquee (pooled widgets, zero allocations per frame)
+    -- Start corner is anchored in world coordinates so panning/zooming expands the box across the map!
     if pool then
         if MouseState.lDraggingBox and MouseState.lastCursorMx and MouseState.lastCursorMy then
-            local x1 = math.min(MouseState.lStartX, MouseState.lastCursorMx)
-            local x2 = math.max(MouseState.lStartX, MouseState.lastCursorMx)
-            local y1 = math.min(MouseState.lStartY, MouseState.lastCursorMy)
-            local y2 = math.max(MouseState.lStartY, MouseState.lastCursorMy)
+            local sx, sy = MouseState.lStartX, MouseState.lStartY
+            if MouseState.lStartWorldX and MouseState.lStartWorldY then
+                sx, sy = WorldToCanvas(MouseState.lStartWorldX, MouseState.lStartWorldY)
+            end
+            local x1 = math.min(sx, MouseState.lastCursorMx)
+            local x2 = math.max(sx, MouseState.lastCursorMx)
+            local y1 = math.min(sy, MouseState.lastCursorMy)
+            local y2 = math.max(sy, MouseState.lastCursorMy)
             local bw = math.max(4.0, x2 - x1)
             local bh = math.max(4.0, y2 - y1)
             local bx = (x1 + x2) * 0.5
@@ -7641,9 +7646,10 @@ local function HandleMapLeftClick(mx, my, isShift)
     RefreshSelectionLayer(true)
 end
 
-local function FinishBoxSelect(x1, y1, x2, y2, isShift)
-    local wx1, wy1 = CanvasToWorld(math.min(x1, x2), math.min(y1, y2))
-    local wx2, wy2 = CanvasToWorld(math.max(x1, x2), math.max(y1, y2))
+local function FinishBoxSelect(wxStart, wyStart, x2, y2, isShift)
+    local wxEnd, wyEnd = CanvasToWorld(x2, y2)
+    local wx1, wx2 = math.min(wxStart, wxEnd), math.max(wxStart, wxEnd)
+    local wy1, wy2 = math.min(wyStart, wyEnd), math.max(wyStart, wyEnd)
     local floor = CurrentFloors[SelectedFloorIdx]
 
     local hadMachSel = (next(SelectedMachines) ~= nil)
@@ -7946,6 +7952,7 @@ local function EnsureInputPoll()
                 MouseState.lPanning = spaceDown
                 MouseState.lStartX = mx
                 MouseState.lStartY = my
+                MouseState.lStartWorldX, MouseState.lStartWorldY = CanvasToWorld(mx, my)
                 MouseState.lPanStartCx = ViewTransform.cx
                 MouseState.lPanStartCy = ViewTransform.cy
             else
@@ -7962,8 +7969,12 @@ local function EnsureInputPoll()
                     ApplyViewTransform()
                 end
             elseif InteractionMode == "Select" and not MouseState.lDraggingBox and insideMap then
-                local dx = mx - MouseState.lStartX
-                local dy = my - MouseState.lStartY
+                local sx, sy = MouseState.lStartX, MouseState.lStartY
+                if MouseState.lStartWorldX and MouseState.lStartWorldY then
+                    sx, sy = WorldToCanvas(MouseState.lStartWorldX, MouseState.lStartWorldY)
+                end
+                local dx = mx - sx
+                local dy = my - sy
                 if (dx * dx + dy * dy) > 36.0 then
                     MouseState.lDraggingBox = true
                 end
@@ -7977,7 +7988,9 @@ local function EnsureInputPoll()
                     ViewTransform.cy = MouseState.lPanStartCy - dy / ViewTransform.scale
                     ApplyViewTransform()
                 elseif MouseState.lDraggingBox and mx and my then
-                    FinishBoxSelect(MouseState.lStartX, MouseState.lStartY, mx, my, shiftDown)
+                    local wxS, wyS = MouseState.lStartWorldX, MouseState.lStartWorldY
+                    if not (wxS and wyS) then wxS, wyS = CanvasToWorld(MouseState.lStartX, MouseState.lStartY) end
+                    FinishBoxSelect(wxS, wyS, mx, my, shiftDown)
                 elseif insideMap then
                     HandleMapLeftClick(mx, my, shiftDown)
                 end
@@ -7985,6 +7998,8 @@ local function EnsureInputPoll()
             MouseState.lDownInMap = false
             MouseState.lDraggingBox = false
             MouseState.lPanning = false
+            MouseState.lStartWorldX = nil
+            MouseState.lStartWorldY = nil
         end
 
         -- Handle Right Mouse Button (cancels Place/Paste mode; panning is handled via WASD/Arrows)
@@ -8043,9 +8058,15 @@ local function EnsureInputPoll()
             end
         end
 
-        -- Only rebuild screen-space overlay when cursor actually moved (never churn when stationary during box-select)
+        -- Rebuild screen-space overlay when cursor moved OR camera panned/zoomed (keeps world-anchored marquee & previews in sync)
+        local viewChanged = (Perf.LastOverlayCx ~= ViewTransform.cx)
+            or (Perf.LastOverlayCy ~= ViewTransform.cy)
+            or (Perf.LastOverlayScale ~= ViewTransform.scale)
         if MouseState.lDraggingBox or InteractionMode ~= "Select" then
-            if cursorMoved then
+            if cursorMoved or viewChanged then
+                Perf.LastOverlayCx = ViewTransform.cx
+                Perf.LastOverlayCy = ViewTransform.cy
+                Perf.LastOverlayScale = ViewTransform.scale
                 RefreshDynamicOverlay()
             end
         elseif cursorMoved then
