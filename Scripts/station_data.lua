@@ -3413,15 +3413,43 @@ end
 
 local function readMachineRecipeObj(m) return m.Recipe end
 
-local function BuildRotatedPortsFromTemplate(templateList, mwx, mwy, myaw)
+local function BuildRotatedPortsFromTemplate(templateList, mwx, mwy, myaw, machine)
     local ports = {}
     if not templateList or #templateList == 0 then return ports end
     local rad = math.rad(myaw or 0.0)
     local cosA, sinA = math.cos(rad), math.sin(rad)
     local ox = mwx or 0.0
     local oy = mwy or 0.0
+
+    -- Read live per-machine PortStates (TArray<bool>) once; ports without PortStates default to enabled (green)
+    local disabledByIdx = nil
+    if Core.IsValidObj(machine) then
+        pcall(function()
+            local ps = machine.PortStates
+            if ps ~= nil then
+                local pLen = ps.GetArrayNum and ps:GetArrayNum() or #ps
+                if type(pLen) == "number" and pLen > 0 then
+                    for pi = 1, math.min(pLen, 32) do
+                        local okE, val = pcall(function() return ps[pi] end)
+                        if okE and val == false then
+                            if not disabledByIdx then disabledByIdx = {} end
+                            disabledByIdx[pi - 1] = true
+                        end
+                    end
+                end
+            end
+        end)
+    end
+
     for i = 1, #templateList do
         local tp = templateList[i]
+        local rnx = (tp.nx or 0.0) * cosA - (tp.ny or 0.0) * sinA
+        local rny = (tp.nx or 0.0) * sinA + (tp.ny or 0.0) * cosA
+        local isVert = (math.abs(rnx) > math.abs(rny))
+        local enabled = true
+        if disabledByIdx and tp.portIdx ~= nil and disabledByIdx[tp.portIdx] then
+            enabled = false
+        end
         ports[i] = {
             px = ox + tp.portLx * cosA - tp.portLy * sinA,
             py = oy + tp.portLx * sinA + tp.portLy * cosA,
@@ -3430,6 +3458,9 @@ local function BuildRotatedPortsFromTemplate(templateList, mwx, mwy, myaw)
             isInput = tp.isInput,
             isOutput = tp.isOutput,
             isConnectedBySim = tp.connected,
+            isVert = isVert,
+            enabled = enabled,
+            portIdx = tp.portIdx,
         }
     end
     return ports
@@ -3456,7 +3487,7 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
     if templateKey then
         local cachedTpl = CachedPortTemplatesByKey[templateKey]
         if cachedTpl ~= nil then
-            return BuildRotatedPortsFromTemplate(cachedTpl, mwx, mwy, myaw)
+            return BuildRotatedPortsFromTemplate(cachedTpl, mwx, mwy, myaw, machine)
         end
     end
 
@@ -3571,6 +3602,8 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
             local rad = math.rad(myaw or 0.0)
             local cosA, sinA = math.cos(rad), math.sin(rad)
             local mergedActorTpl = {}
+            local seqIdx = 0
+            local minParsedIdx = nil
 
             pcall(function()
                 local scCls = GetClassCached("SceneComponent", "/Script/Engine.SceneComponent")
@@ -3604,16 +3637,34 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
                                     end
                                     local tangX = snapTangent(ux, cxCells)
                                     local tangY = snapTangent(uy, cyCells)
-                                    local portUx = (nx ~= 0) and (nx * math.max(12.0, halfCmX - 22.0)) or tangX
-                                    local portUy = (ny ~= 0) and (ny * math.max(12.0, halfCmY - 22.0)) or tangY
+                                    -- Place thin port bar directly astride the machine border
+                                    local portUx = (nx ~= 0) and (nx * halfCmX) or tangX
+                                    local portUy = (ny ~= 0) and (ny * halfCmY) or tangY
                                     local adjUx = (nx ~= 0) and (nx * (halfCmX + 50.0)) or tangX
                                     local adjUy = (ny ~= 0) and (ny * (halfCmY + 50.0)) or tangY
+
+                                    local pIdx = nil
+                                    pcall(function()
+                                        if cmp.PortIndex ~= nil then pIdx = tonumber(cmp.PortIndex) end
+                                    end)
+                                    if pIdx == nil then
+                                        local numStr = cn:match("(%d+)$")
+                                        if numStr then
+                                            pIdx = tonumber(numStr)
+                                            if minParsedIdx == nil or pIdx < minParsedIdx then minParsedIdx = pIdx end
+                                        else
+                                            pIdx = seqIdx
+                                        end
+                                    end
+                                    seqIdx = seqIdx + 1
 
                                     local dedupKey = string.format("%.0f,%.0f", portUx / 20.0, portUy / 20.0)
                                     if not mergedActorTpl[dedupKey] then
                                         mergedActorTpl[dedupKey] = {
                                             portLx = portUx, portLy = portUy,
                                             adjLx = adjUx, adjLy = adjUy,
+                                            nx = nx, ny = ny,
+                                            portIdx = pIdx,
                                             isInput = true,
                                             isOutput = true,
                                             connected = nil,
@@ -3628,13 +3679,16 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
 
             local actorTplList = {}
             for _, tp in pairs(mergedActorTpl) do
+                if minParsedIdx and minParsedIdx > 0 and tp.portIdx ~= nil then
+                    tp.portIdx = tp.portIdx - minParsedIdx
+                end
                 actorTplList[#actorTplList + 1] = tp
             end
             if #actorTplList > 0 then
                 if templateKey then
                     CachedPortTemplatesByKey[templateKey] = actorTplList
                 end
-                return BuildRotatedPortsFromTemplate(actorTplList, mwx, mwy, myaw)
+                return BuildRotatedPortsFromTemplate(actorTplList, mwx, mwy, myaw, machine)
             end
         end
     end
@@ -3684,12 +3738,16 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
 
     -- Deduplicate ports sharing the same XY coordinate cell (some machines share bidirectional slots)
     local merged = {}
+    local mergedOrder = {}
+    local nextSeqPortIdx = 0
     local function addPortVec(v, isIn)
         local key = string.format("%.2f,%.2f", v.x, v.y)
         local entry = merged[key]
         if not entry then
-            entry = { vx = v.x, vy = v.y, vz = v.z, isInput = false, isOutput = false, connected = false }
+            entry = { vx = v.x, vy = v.y, vz = v.z, isInput = false, isOutput = false, connected = false, portIdx = nextSeqPortIdx }
+            nextSeqPortIdx = nextSeqPortIdx + 1
             merged[key] = entry
+            mergedOrder[#mergedOrder + 1] = entry
         end
         if isIn then entry.isInput = true else entry.isOutput = true end
         if v.connected then entry.connected = true end
@@ -3697,12 +3755,10 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
     for _, v in ipairs(rawInputs) do addPortVec(v, true) end
     for _, v in ipairs(rawOutputs) do addPortVec(v, false) end
 
-    -- MachineInputs / Outputs are 50cm grid offsets centered on the machine actor origin (0,0).
-    -- Shift visual center 9.7cm (~1/6 of a 58cm port badge) inside the wall seam so 2/3 sits inside and 1/3 outside.
-    local PORT_INWARD_SHIFT_CM = 9.7
+    -- Place thin port bar directly astride the machine border seam (0 inward shift)
     local tplList = {}
 
-    for _, mp in pairs(merged) do
+    for _, mp in ipairs(mergedOrder) do
         local lx = mp.vx * 50.0
         local ly = mp.vy * 50.0
 
@@ -3722,10 +3778,13 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
         end
 
         tplList[#tplList + 1] = {
-            portLx = lx - PORT_INWARD_SHIFT_CM * nx,
-            portLy = ly - PORT_INWARD_SHIFT_CM * ny,
+            portLx = lx,
+            portLy = ly,
             adjLx = lx + 50.0 * nx,
             adjLy = ly + 50.0 * ny,
+            nx = nx,
+            ny = ny,
+            portIdx = mp.portIdx,
             isInput = mp.isInput,
             isOutput = mp.isOutput,
             connected = mp.connected,
@@ -3736,7 +3795,7 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
         CachedPortTemplatesByKey[templateKey] = tplList
     end
 
-    return BuildRotatedPortsFromTemplate(tplList, mwx, mwy, myaw)
+    return BuildRotatedPortsFromTemplate(tplList, mwx, mwy, myaw, machine)
 end
 
 function StationData.GetProducerOutputsAndRates(machine)

@@ -27,9 +27,10 @@ local COL_WHITE    = { R = 1.0, G = 1.0, B = 1.0, A = 1.0 }
 local COL_CLEAR    = { R = 0.0, G = 0.0, B = 0.0, A = 0.0 }
 local COL_SHADOW   = { R = 0.0, G = 0.0, B = 0.0, A = 0.85 }
 local COL_CHIP_BG  = { R = 0.03, G = 0.04, B = 0.06, A = 0.78 }
-local COL_PORT_OUT = { R = 0.0,  G = 0.0,  B = 0.0,  A = 0.98 }
-local COL_PORT_RIM = { R = 0.54, G = 0.64, B = 0.76, A = 0.94 }
-local COL_PORT_IN  = { R = 0.14, G = 0.18, B = 0.24, A = 0.95 }
+local COL_PORT_EN_BDR  = { R = 0.04, G = 0.28, B = 0.10, A = 0.98 }
+local COL_PORT_EN_FILL = { R = 0.14, G = 0.86, B = 0.34, A = 0.98 }
+local COL_PORT_DIS_BDR = { R = 0.36, G = 0.04, B = 0.04, A = 0.98 }
+local COL_PORT_DIS_FILL= { R = 0.92, G = 0.18, B = 0.18, A = 0.98 }
 local COL_CHEVRON  = { R = 1.0, G = 0.86, B = 0.14, A = 0.98 }
 local COL_RAIL     = { R = 0.05, G = 0.06, B = 0.08, A = 0.98 }
 local COL_DEF_BDR  = { R = 0.08, G = 0.10, B = 0.14, A = 1.0 }
@@ -973,19 +974,26 @@ function RT.CreateFloorRenderer(opts)
                 if ds.idx > #links then ds.phase = 6; ds.idx = 1 end
             end
 
-            -- Phase 6: Item port badges
+            -- Phase 6: Crisp thin green/red border-bar item ports (enabled=green, disabled=red)
             if ds.phase == 6 and (ops == 0 or os.clock() < budgetEnd) then
                 local ports = ds.ports
+                local barLong = math.max(12.0, 48.0 * PX_PER_CM)
+                local barThick = math.max(5.0, 14.0 * PX_PER_CM)
+                local bdrPad = 2.6
                 while ds.idx <= #ports do
                     local p = ports[ds.idx]
                     ds.idx = ds.idx + 1
                     ops = ops + 1
                     local px = (p.x - ox) * PX_PER_CM
                     local py = (p.y - oy) * PX_PER_CM
-                    DrawFilledRect(canvas, whiteTex, px, py, PORT_PX, PORT_PX, COL_PORT_OUT, 0.0)
-                    DrawFilledRect(canvas, whiteTex, px, py, rimPortSz, rimPortSz, COL_PORT_RIM, 0.0)
-                    DrawFilledRect(canvas, whiteTex, px, py, innerPortSz, innerPortSz, COL_PORT_IN, 0.0)
-                    if ops >= 4 and os.clock() >= budgetEnd then break end
+                    local bw = p.isVert and barThick or barLong
+                    local bh = p.isVert and barLong or barThick
+                    local isEnabled = (p.enabled ~= false)
+                    local bdrC = isEnabled and COL_PORT_EN_BDR or COL_PORT_DIS_BDR
+                    local filC = isEnabled and COL_PORT_EN_FILL or COL_PORT_DIS_FILL
+                    DrawFilledRect(canvas, whiteTex, px, py, bw, bh, bdrC, 0.0)
+                    DrawFilledRect(canvas, whiteTex, px, py, math.max(2.0, bw - bdrPad), math.max(2.0, bh - bdrPad), filC, 0.0)
+                    if ops >= 8 and os.clock() >= budgetEnd then break end
                 end
                 if ds.idx > #ports then ds.phase = 7 end
             end
