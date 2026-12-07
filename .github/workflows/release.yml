@@ -57,6 +57,7 @@ jobs:
           STAGE="dist/Mods/ElvenidesStationMap"
           mkdir -p "${STAGE}"
           cp -r Scripts "${STAGE}/Scripts"
+          if [ -d dlls ]; then cp -r dlls "${STAGE}/dlls"; fi
           cp README.md "${STAGE}/README.txt"
           cp LICENSE "${STAGE}/LICENSE.txt"
           touch "${STAGE}/enabled.txt"
