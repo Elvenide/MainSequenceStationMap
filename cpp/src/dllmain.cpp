@@ -99,11 +99,12 @@ namespace SMNative
         int64_t id = g_nextJobId.fetch_add(1);
         outJob = std::make_shared<AsyncJob>();
         std::lock_guard<std::mutex> lk(g_jobMutex);
-        if (g_jobs.size() > 32)
+        // Only prune very old jobs (>256 behind) so active/unpolled tiles are NEVER dropped!
+        if (g_jobs.size() > 256)
         {
             for (auto it = g_jobs.begin(); it != g_jobs.end();)
             {
-                if (it->second->state.load() != 0 && it->first < id - 16)
+                if (it->second->state.load() != 0 && it->first < id - 128)
                     it = g_jobs.erase(it);
                 else
                     ++it;
@@ -300,8 +301,8 @@ namespace SMNative
                 const ColorRGBA colModBdr  = MakeColor(0.760f, 0.840f, 0.940f, 0.98f);
                 const ColorRGBA colWallBdr = MakeColor(0.880f, 0.930f, 0.985f, 1.00f);
                 const ColorRGBA colWallFil = MakeColor(0.013f, 0.017f, 0.023f, 1.00f);
-                const ColorRGBA colGridMin = MakeColor(0.260f, 0.330f, 0.420f, 0.22f);
-                const ColorRGBA colGridMaj = MakeColor(0.400f, 0.500f, 0.630f, 0.54f);
+                const ColorRGBA colGridMin = MakeColor(0.260f, 0.330f, 0.420f, 0.14f);
+                const ColorRGBA colGridMaj = MakeColor(0.380f, 0.480f, 0.610f, 0.44f);
 
                 // 1. Floor backgrounds
                 uint32_t nFR = 0;
@@ -325,11 +326,11 @@ namespace SMNative
                         if (!rd.ReadFloat(cx) || !rd.ReadFloat(cy) || !rd.ReadFloat(w) || !rd.ReadFloat(h)) break;
                         float pxW = w * pxPerCm, pxH = h * pxPerCm;
                         cv.FillRectAA(toPxX(cx), toPxY(cy), pxW, pxH, colModFill);
-                        cv.DrawRectOutline(toPxX(cx), toPxY(cy), pxW, pxH, std::max(2.5f, 5.5f * (pxPerCm / 0.48f)), colModBdr);
+                        cv.DrawRectOutline(toPxX(cx), toPxY(cy), pxW, pxH, std::max(3.0f, 5.5f * (pxPerCm / 0.48f)), colModBdr);
                     }
                 }
 
-                // 3. Crisp grid lines (2px minor / 3px major at 32px/cell prevents moire drop-out when zoomed out!)
+                // 3. Soft minor (1-cell) + crisp major (4-cell) grid lines to avoid zoomed-out moire aliasing
                 if (drawGrid && cellCm > 1.0f)
                 {
                     float maxX = minX + static_cast<float>(widthPx) / pxPerCm;
@@ -340,8 +341,8 @@ namespace SMNative
                     int r1 = static_cast<int>(std::ceil((maxY - gridOriginY) / cellCm));
                     float cellPx = cellCm * pxPerCm;
                     int step = (cellPx >= 4.0f) ? 1 : 4;
-                    float minTh = (cellPx >= 24.0f) ? 2.0f : 1.0f;
-                    float majTh = (cellPx >= 24.0f) ? 3.0f : 2.0f;
+                    float minTh = (cellPx >= 36.0f) ? 2.0f : 1.5f;
+                    float majTh = (cellPx >= 36.0f) ? 3.5f : 2.5f;
                     for (int c = c0; c <= c1; ++c)
                     {
                         if ((c % step) != 0) continue;
@@ -708,11 +709,15 @@ namespace SMNative
             char buf[64];
             int n = std::snprintf(buf, sizeof(buf), "done:%.2f", job->elapsedMs);
             lua.set_string(buf, static_cast<size_t>(n > 0 ? n : 0));
+            std::lock_guard<std::mutex> lk(g_jobMutex);
+            g_jobs.erase(id);
         }
         else
         {
             std::string s = "error:" + job->errorMsg;
             lua.set_string(s.data(), s.size());
+            std::lock_guard<std::mutex> lk(g_jobMutex);
+            g_jobs.erase(id);
         }
         return 1;
     }

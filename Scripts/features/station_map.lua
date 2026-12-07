@@ -4813,7 +4813,7 @@ RefreshStationMapCanvas = function(machinesOnly)
                             MapUI.NativeFloorTexList = MapUI.NativeFloorTexList or {}
                             MapUI.NativeFloorImgs[#MapUI.NativeFloorImgs + 1] = img
                             MapUI.NativeFloorTexList[#MapUI.NativeFloorTexList + 1] = tex
-                            if isLast and Core.IsValidObj(MapUI.MapInvBox) and MapUI.MapInvBox.InvalidateLayoutAndVolatility then
+                            if (isLast or (#MapUI.NativeFloorImgs % 4) == 0) and Core.IsValidObj(MapUI.MapInvBox) and MapUI.MapInvBox.InvalidateLayoutAndVolatility then
                                 pcall(function() MapUI.MapInvBox:InvalidateLayoutAndVolatility() end)
                             end
                         end
@@ -5118,7 +5118,9 @@ RefreshStationMapCanvas = function(machinesOnly)
                             local img = CreateRawFast(PATHS.ImageClass, outer)
                             if Core.IsValidObj(img) then
                                 pcall(function() img:SetVisibility(3) end)
-                                local sl = MapUI.MapCanvas:AddChildToCanvas(img)
+                                -- Place on MachineCanvas at Z=50 so Item Ports & Underground Links render ABOVE machine sprites!
+                                local beltParent = Core.IsValidObj(MapUI.MachineCanvas) and MapUI.MachineCanvas or MapUI.MapCanvas
+                                local sl = beltParent:AddChildToCanvas(img)
                                 MapUI.NativeBeltsImg = img
                                 MapUI.NativeBeltsSlot = sl
                             end
@@ -5129,11 +5131,11 @@ RefreshStationMapCanvas = function(machinesOnly)
                             pcall(function()
                                 if MapUI.NativeBeltsImg.SetBrushResourceObject then MapUI.NativeBeltsImg:SetBrushResourceObject(tex) end
                                 MapUI.NativeBeltsImg:SetVisibility(3)
-                                SetCanvasSlot(MapUI.NativeBeltsSlot, bx, by, bw, bh, 0.0, 0.0, 4)
+                                SetCanvasSlot(MapUI.NativeBeltsSlot, bx, by, bw, bh, 0.0, 0.0, 50)
                             end)
                             MapUI.NativeBeltsTex = tex
-                            if Core.IsValidObj(MapUI.MapInvBox) and MapUI.MapInvBox.InvalidateLayoutAndVolatility then
-                                pcall(function() MapUI.MapInvBox:InvalidateLayoutAndVolatility() end)
+                            if Core.IsValidObj(MapUI.MachineInvBox) and MapUI.MachineInvBox.InvalidateLayoutAndVolatility then
+                                pcall(function() MapUI.MachineInvBox:InvalidateLayoutAndVolatility() end)
                             end
                             Core.Log(string.format("[StationMapNative] Belts+Links+Ports C++=%.1fms import=%.1fms belts=%d links=%d ports=%d %s",
                                 cppMs or 0.0, impMs or 0.0, #bList, #lList, #pList, Perf.Prof.GetFpsStr()))

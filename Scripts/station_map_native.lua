@@ -256,8 +256,8 @@ function Native.RenderFloorBaseTiledAsync(worldCtx, floorGeom, gridOriginX, grid
     local wList = floorGeom.walls or {}
     if #frList == 0 and #opList == 0 and #wList == 0 then return false end
 
-    local TILE_CM = 4800.0
-    local PX_PER_CM = 0.32 -- 32 px/cell -> 1536x1536px per 48m tile (razor sharp even zoomed in!)
+    local TILE_CM = 3200.0
+    local PX_PER_CM = 0.48 -- Full native 48 px/cell -> 1536x1536px per 32m tile (100% razor sharp!)
     local TILE_PX = math.floor(TILE_CM * PX_PER_CM + 0.5)
     local TILE_WORLD = TILE_PX / PX_PER_CM
     local tileMap = {}
@@ -355,7 +355,7 @@ function Native.RenderFloorBaseTiledAsync(worldCtx, floorGeom, gridOriginX, grid
                 table.concat(wParts, ";"),
             }, ";")
 
-            local outPath = string.format("%s\\elvenide_smap_ftile_%d_%d_%d.png", Native.GetTempDir(), runSeq % 4, t.tx, t.ty)
+            local outPath = string.format("%s\\elvenide_smap_ftile_%d_%d_%d.png", Native.GetTempDir(), runSeq % 16, t.tx, t.ty)
             local okS, jobId = pcall(SMNative_StartRenderFloor, outPath, TILE_PX, TILE_PX, t.minX, t.minY, PX_PER_CM, blob)
             if okS and jobId and jobId > 0 then
                 inFlight[#inFlight + 1] = { jobId = jobId, outPath = outPath, t = t }
@@ -383,11 +383,15 @@ function Native.RenderFloorBaseTiledAsync(worldCtx, floorGeom, gridOriginX, grid
                         local tImp0 = os.clock()
                         local tex = Native.ImportPngTexture(worldCtx, entry.outPath)
                         local impMs = (os.clock() - tImp0) * 1000.0
+                        if not Core.IsValidObj(tex) then
+                            Core.Log("[StationMapNative] WARN: Floor tile import returned nil for " .. tostring(entry.outPath))
+                        end
                         if type(onTileReady) == "function" then
                             onTileReady(tex, entry.t.minX, entry.t.minY, TILE_WORLD, TILE_WORLD, tonumber(cppMsStr) or 0.0, impMs, doneCount == totalTiles)
                         end
                     end
                 else
+                    Core.Log("[StationMapNative] WARN: Floor tile job failed: " .. tostring(st) .. " path=" .. tostring(entry.outPath))
                     table.remove(inFlight, i)
                     doneCount = doneCount + 1
                 end
