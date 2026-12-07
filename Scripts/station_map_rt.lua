@@ -912,26 +912,32 @@ function RT.CreateFloorRenderer(opts)
                     if hasChips then
                         local chips = m.overlayChips
                         local nChips = #chips
-                        local iconSz = Core.Clamp(math.min(pxW * (nChips > 1 and 0.34 or 0.48), pxH * 0.35), 14.0, 30.0)
-                        local colW = m.isProducer and math.max(42.0, iconSz + 18.0) or (iconSz + 8.0)
-                        local badgeW = nChips * colW + (nChips > 1 and 4.0 or 0.0)
-                        local badgeH = m.isProducer and (iconSz + 16.0) or (iconSz + 6.0)
-                        local badgeY = (pxH >= 52.0) and (my + pxH * 0.24) or my
+                        local iconSz = Core.Clamp(math.min(pxW * (nChips > 1 and 0.34 or 0.46), pxH * 0.32), 14.0, 32.0)
+                        local txtScale = (pxW >= 110.0) and 1.20 or ((pxW >= 75.0) and 1.00 or 0.85)
+                        if nChips > 1 then txtScale = txtScale * 0.85 end
+                        local textBandH = math.floor(17.0 * txtScale + 0.5)
+                        local colW = m.isProducer and math.max(math.floor(48.0 * txtScale), iconSz + 22.0) or (iconSz + 8.0)
+                        local badgeW = math.min(fillW - 4.0, nChips * colW + (nChips > 1 and 4.0 or 0.0))
+                        local badgeH = m.isProducer and (iconSz + textBandH + 6.0) or (iconSz + 6.0)
+                        local badgeY = (pxH >= 52.0) and (my + pxH * 0.25) or my
                         DrawFilledRect(canvas, whiteTex, mx, badgeY, badgeW, badgeH, COL_CHIP_BG, 0.0)
 
-                        local startX = mx - badgeW * 0.5 + colW * 0.5
+                        local effColW = (badgeW - (nChips > 1 and 4.0 or 0.0)) / nChips
+                        local startX = mx - badgeW * 0.5 + effColW * 0.5
+                        TMP_SCALE.X = txtScale
+                        TMP_SCALE.Y = txtScale
                         for ci = 1, nChips do
                             local chip = chips[ci]
-                            local cx = startX + (ci - 1) * (colW + 4.0)
+                            local cx = startX + (ci - 1) * (effColW + 4.0)
                             local itemTex = GetItemTexture(chip.item)
-                            local iconCY = (chip.rate ~= nil) and (badgeY - 6.0) or badgeY
+                            local iconCY = (chip.rate ~= nil) and (badgeY - textBandH * 0.45) or badgeY
                             if Core.IsValidObj(itemTex) then
                                 DrawSprite(canvas, itemTex, cx, iconCY, iconSz, iconSz, COL_WHITE, 0.0)
                             end
                             if chip.rate ~= nil and Core.IsValidObj(fontObj) then
                                 local rateStr = (chip.rate >= 10.0) and string.format("%.0f/m", chip.rate) or string.format("%.1f/m", chip.rate)
                                 TMP_POS.X = cx
-                                TMP_POS.Y = badgeY + badgeH * 0.5 - 7.0
+                                TMP_POS.Y = badgeY + badgeH * 0.5 - textBandH * 0.52
                                 -- bOutlined=false avoids expensive UE Canvas font outline baking spikes
                                 canvas:K2_DrawText(
                                     fontObj, rateStr,

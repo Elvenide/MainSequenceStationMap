@@ -322,6 +322,7 @@ function Native.RenderFloorBaseTiledAsync(worldCtx, floorGeom, gridOriginX, grid
     table.sort(queue, function(a, b) return a.dist2 < b.dist2 end)
 
     local inFlight = {}
+    local readyQueue = {}
     local nextIdx = 1
     local MAX_CONCURRENT = 4
     local totalTiles = #queue
@@ -329,7 +330,7 @@ function Native.RenderFloorBaseTiledAsync(worldCtx, floorGeom, gridOriginX, grid
     local tAll0 = os.clock()
 
     local function launchMore()
-        while #inFlight < MAX_CONCURRENT and nextIdx <= totalTiles do
+        while #inFlight < MAX_CONCURRENT and (#inFlight + #readyQueue) < 8 and nextIdx <= totalTiles do
             local t = queue[nextIdx]
             nextIdx = nextIdx + 1
 
@@ -368,37 +369,42 @@ function Native.RenderFloorBaseTiledAsync(worldCtx, floorGeom, gridOriginX, grid
     local function pollAll()
         if type(isCancelled) == "function" and isCancelled() then return end
         launchMore()
-        -- Import at most 1 completed tile per frame so UE texture import never hitches FPS
-        local importedThisFrame = false
+        -- Harvest ALL completed jobs immediately (PollJob erases completed jobs in C++, so never poll a finished job twice!)
         for i = #inFlight, 1, -1 do
             local entry = inFlight[i]
             local okP, st = pcall(SMNative_PollJob, entry.jobId)
             if okP and type(st) == "string" and st ~= "pending" then
+                table.remove(inFlight, i)
                 local cppMsStr = st:match("^done:(.+)$")
                 if cppMsStr then
-                    if not importedThisFrame then
-                        importedThisFrame = true
-                        table.remove(inFlight, i)
-                        doneCount = doneCount + 1
-                        local tImp0 = os.clock()
-                        local tex = Native.ImportPngTexture(worldCtx, entry.outPath)
-                        local impMs = (os.clock() - tImp0) * 1000.0
-                        if not Core.IsValidObj(tex) then
-                            Core.Log("[StationMapNative] WARN: Floor tile import returned nil for " .. tostring(entry.outPath))
-                        end
-                        if type(onTileReady) == "function" then
-                            onTileReady(tex, entry.t.minX, entry.t.minY, TILE_WORLD, TILE_WORLD, tonumber(cppMsStr) or 0.0, impMs, doneCount == totalTiles)
-                        end
-                    end
+                    entry.cppMs = tonumber(cppMsStr) or 0.0
+                    readyQueue[#readyQueue + 1] = entry
                 else
                     Core.Log("[StationMapNative] WARN: Floor tile job failed: " .. tostring(st) .. " path=" .. tostring(entry.outPath))
-                    table.remove(inFlight, i)
                     doneCount = doneCount + 1
                 end
             end
         end
+        -- Import up to 2 ready tiles per frame (or stop if budget > 7ms) so FPS stays smooth while loading fast
+        local frameStart = os.clock()
+        local imported = 0
+        while #readyQueue > 0 and imported < 2 do
+            if imported > 0 and (os.clock() - frameStart) * 1000.0 >= 7.0 then break end
+            local entry = table.remove(readyQueue, 1)
+            imported = imported + 1
+            doneCount = doneCount + 1
+            local tImp0 = os.clock()
+            local tex = Native.ImportPngTexture(worldCtx, entry.outPath)
+            local impMs = (os.clock() - tImp0) * 1000.0
+            if not Core.IsValidObj(tex) then
+                Core.Log("[StationMapNative] WARN: Floor tile import returned nil for " .. tostring(entry.outPath))
+            end
+            if type(onTileReady) == "function" then
+                onTileReady(tex, entry.t.minX, entry.t.minY, TILE_WORLD, TILE_WORLD, entry.cppMs or 0.0, impMs, doneCount == totalTiles)
+            end
+        end
         launchMore()
-        if #inFlight > 0 or nextIdx <= totalTiles then
+        if #inFlight > 0 or #readyQueue > 0 or nextIdx <= totalTiles then
             ExecuteInGameThreadAfterFrames(1, pollAll)
         else
             Core.Log(string.format("[StationMapNative] FloorBaseTiled done: tiles=%d px=%d (%.0f px/cell) wall=%.0fms",

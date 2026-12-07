@@ -99,12 +99,12 @@ namespace SMNative
         int64_t id = g_nextJobId.fetch_add(1);
         outJob = std::make_shared<AsyncJob>();
         std::lock_guard<std::mutex> lk(g_jobMutex);
-        // Only prune very old jobs (>256 behind) so active/unpolled tiles are NEVER dropped!
-        if (g_jobs.size() > 256)
+        // Only prune very old jobs (>1024 behind) so active/unpolled tiles are NEVER dropped!
+        if (g_jobs.size() > 1024)
         {
             for (auto it = g_jobs.begin(); it != g_jobs.end();)
             {
-                if (it->second->state.load() != 0 && it->first < id - 128)
+                if (it->second->state.load() != 0 && it->first < id - 512)
                     it = g_jobs.erase(it);
                 else
                     ++it;
@@ -586,9 +586,9 @@ namespace SMNative
                 auto toPxY = [&](float wy) { return (wy - minY) * pxPerCm; };
 
                 const ColorRGBA railCol    = MakeColor(0.05f, 0.06f, 0.08f, 0.98f);
-                const ColorRGBA colPortOut = MakeColor(0.040f, 0.050f, 0.070f, 0.98f);
-                const ColorRGBA colPortRim = MakeColor(0.750f, 0.800f, 0.880f, 0.96f);
-                const ColorRGBA colPortIn  = MakeColor(0.250f, 0.300f, 0.360f, 0.96f);
+                const ColorRGBA colPortOut = MakeColor(0.000f, 0.000f, 0.000f, 0.98f);
+                const ColorRGBA colPortRim = MakeColor(0.460f, 0.550f, 0.660f, 0.94f);
+                const ColorRGBA colPortIn  = MakeColor(0.110f, 0.145f, 0.200f, 0.96f);
 
                 auto getTierArrow = [](int32_t tier) -> ColorRGBA {
                     if (tier == 2) return MakeColor(0.18f, 0.78f, 1.00f, 0.98f);
@@ -643,14 +643,16 @@ namespace SMNative
                 if (rd.ReadUInt(nPt))
                 {
                     float portPx = std::max(5.0f, 100.0f * pxPerCm * 0.54f);
+                    float rimPx  = std::max(3.0f, portPx * 0.84f);
+                    float inPx   = std::max(1.8f, portPx * 0.64f);
                     for (uint32_t i = 0; i < nPt; ++i)
                     {
                         float x, y;
                         if (!rd.ReadFloat(x) || !rd.ReadFloat(y)) break;
                         float px = toPxX(x), py = toPxY(y);
                         cv.FillRectAA(px, py, portPx, portPx, colPortOut);
-                        cv.FillRectAA(px, py, std::max(3.0f, portPx - 2.0f), std::max(3.0f, portPx - 2.0f), colPortRim);
-                        cv.FillRectAA(px, py, std::max(2.0f, portPx - 4.0f), std::max(2.0f, portPx - 4.0f), colPortIn);
+                        cv.FillRectAA(px, py, rimPx, rimPx, colPortRim);
+                        cv.FillRectAA(px, py, inPx, inPx, colPortIn);
                     }
                 }
 
