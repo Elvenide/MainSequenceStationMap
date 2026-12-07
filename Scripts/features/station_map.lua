@@ -2983,7 +2983,10 @@ local function CreateMachineVisualWidget(parentWindow, pc, outer, targetCanvas, 
     end
 
     -- Outer subtle frame border + full-footprint colored fill covering the entire machine rectangle
-    local bdrBox = AddBorderFast(outer, targetCanvas, mx, my, math.max(6.0, pxW), math.max(6.0, pxH), bdrCol, zBase)
+    local bdrBox = nil
+    if not (isGhost and compactGhost) then
+        bdrBox = AddBorderFast(outer, targetCanvas, mx, my, math.max(6.0, pxW), math.max(6.0, pxH), bdrCol, zBase)
+    end
     local fillBox = AddBorderFast(outer, targetCanvas, mx, my, fillW, fillH, bgCol, zBase + 1)
     if outWidgets then
         if bdrBox then table.insert(outWidgets, bdrBox) end
@@ -3700,9 +3703,9 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
                         return
                     end
                     local tp0 = os.clock()
-                    local budgetEnd = tp0 + 0.0028
+                    local budgetEnd = tp0 + 0.0022
                     local built = 0
-                    while pIdx <= totalP and (built < 12 or os.clock() < budgetEnd) and built < 50 do
+                    while pIdx <= totalP and (built < 1 or os.clock() < budgetEnd) and built < 20 do
                         local item = clipSnap[pIdx]
                         pIdx = pIdx + 1
                         built = built + 1
@@ -3717,20 +3720,24 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
                         local itemCat = item.cat or "Other"
                         CreateMachineVisualWidget(MapUI.Window, pc, outer, MapUI.GhostPreviewCanvas, offBx, offBy, pxW, pxH, fYaw, itemCat, item.sprite, true, true, 55, false, nil, skipBeltOutline)
                         local clsLow = (item.actorClsPath or ""):lower()
-                        if clsLow:find("splitter", 1, true) or clsLow:find("balancer", 1, true) then
+                        if (not skipBeltOutline) and (clsLow:find("splitter", 1, true) or clsLow:find("balancer", 1, true)) then
                             AddSplitterOrBalancerChevrons(outer, MapUI.GhostPreviewCanvas, offBx, offBy, pxW, pxH, fYaw, clsLow, 57)
                         elseif clsLow:find("underground", 1, true) then
-                            AddMiniChevronAt(outer, MapUI.GhostPreviewCanvas, offBx, offBy, math.min(pxW, pxH) * 0.30, 2.2, fYaw, COLORS.GhostBorderOk, 57)
+                            if not skipBeltOutline then
+                                AddMiniChevronAt(outer, MapUI.GhostPreviewCanvas, offBx, offBy, math.min(pxW, pxH) * 0.30, 2.2, fYaw, COLORS.GhostBorderOk, 57)
+                            end
                             if item.pairDx and item.pairDy then
                                 local rpdx = item.pairDx * cosA - item.pairDy * sinA
                                 local rpdy = item.pairDx * sinA + item.pairDy * cosA
                                 local pBx = offBx + rpdx * BASE_PX_PER_CM
                                 local pBy = offBy + rpdy * BASE_PX_PER_CM
                                 CreateMachineVisualWidget(MapUI.Window, pc, outer, MapUI.GhostPreviewCanvas, pBx, pBy, pxW, pxH, fYaw, itemCat, item.sprite, true, true, 55, false, nil, skipBeltOutline)
-                                AddMiniChevronAt(outer, MapUI.GhostPreviewCanvas, pBx, pBy, math.min(pxW, pxH) * 0.30, 2.2, fYaw, COLORS.GhostBorderOk, 57)
-                                RenderDashedLine(outer, MapUI.GhostPreviewCanvas, offBx, offBy, pBx, pBy, COLORS.GhostBorderOk, 2.6, 10.0, 6.0, 58)
-                                local linkAng = math.deg(math.atan(pBy - offBy, pBx - offBx))
-                                AddMiniChevronAt(outer, MapUI.GhostPreviewCanvas, (offBx + pBx) * 0.5, (offBy + pBy) * 0.5, 10.0, 2.4, linkAng, COLORS.GhostBorderOk, 59)
+                                if not skipBeltOutline then
+                                    AddMiniChevronAt(outer, MapUI.GhostPreviewCanvas, pBx, pBy, math.min(pxW, pxH) * 0.30, 2.2, fYaw, COLORS.GhostBorderOk, 57)
+                                    RenderDashedLine(outer, MapUI.GhostPreviewCanvas, offBx, offBy, pBx, pBy, COLORS.GhostBorderOk, 2.6, 10.0, 6.0, 58)
+                                    local linkAng = math.deg(math.atan(pBy - offBy, pBx - offBx))
+                                    AddMiniChevronAt(outer, MapUI.GhostPreviewCanvas, (offBx + pBx) * 0.5, (offBy + pBy) * 0.5, 10.0, 2.4, linkAng, COLORS.GhostBorderOk, 59)
+                                end
                             end
                         end
                     end
@@ -3916,23 +3923,28 @@ local function DrawSingleGhostOnSelectionCanvas(outer, pc, gp, compactGhosts, re
     end
     local bdrCol = gp.isReplace and replaceBdrCol or COLORS.GhostBorderOk
     local clsLow = (gp.actorClsPath or ""):lower()
-    if clsLow:find("splitter", 1, true) or clsLow:find("balancer", 1, true) then
+    local skipDecor = (compactGhosts and not gp.isReplace)
+    if (not skipDecor) and (clsLow:find("splitter", 1, true) or clsLow:find("balancer", 1, true)) then
         AddSplitterOrBalancerChevrons(outer, canvas, gbx, gby, pxW, pxH, gp.yaw or 0, clsLow, 9, wList)
     elseif clsLow:find("underground", 1, true) then
-        AddMiniChevronAt(outer, canvas, gbx, gby, math.min(pxW, pxH) * 0.30, 2.2, gp.yaw or 0, bdrCol, 9, wList)
+        if not skipDecor then
+            AddMiniChevronAt(outer, canvas, gbx, gby, math.min(pxW, pxH) * 0.30, 2.2, gp.yaw or 0, bdrCol, 9, wList)
+        end
         if gp.pairX and gp.pairY then
             local pbx, pby = WorldToBaseCanvas(gp.pairX, gp.pairY)
-            CreateMachineVisualWidget(MapUI.Window, pc, outer, canvas, pbx, pby, pxW, pxH, gp.yaw or 0, gpCat, sprite, true, true, 6, false, wList, compactGhosts and not gp.isReplace)
+            CreateMachineVisualWidget(MapUI.Window, pc, outer, canvas, pbx, pby, pxW, pxH, gp.yaw or 0, gpCat, sprite, true, true, 6, false, wList, skipDecor)
             if gp.isReplace then
                 local prb = AddBorderFast(outer, canvas, pbx, pby, pxW, pxH, replaceFillCol, 7)
                 if wList and prb then wList[#wList + 1] = prb end
                 RenderBorderOutline(outer, canvas, pbx, pby, pxW, pxH, 2.5, replaceBdrCol, 8, wList)
                 DrawReplaceIcon(outer, canvas, pbx, pby, pxW, pxH, 11, wList)
             end
-            AddMiniChevronAt(outer, canvas, pbx, pby, math.min(pxW, pxH) * 0.30, 2.2, gp.yaw or 0, bdrCol, 9, wList)
-            RenderDashedLine(outer, canvas, gbx, gby, pbx, pby, bdrCol, 2.6, 10.0, 6.0, 9, wList)
-            local linkAng = math.deg(math.atan(pby - gby, pbx - gbx))
-            AddMiniChevronAt(outer, canvas, (gbx + pbx) * 0.5, (gby + pby) * 0.5, 10.0, 2.4, linkAng, bdrCol, 10, wList)
+            if not skipDecor then
+                AddMiniChevronAt(outer, canvas, pbx, pby, math.min(pxW, pxH) * 0.30, 2.2, gp.yaw or 0, bdrCol, 9, wList)
+                RenderDashedLine(outer, canvas, gbx, gby, pbx, pby, bdrCol, 2.6, 10.0, 6.0, 9, wList)
+                local linkAng = math.deg(math.atan(pby - gby, pbx - gbx))
+                AddMiniChevronAt(outer, canvas, (gbx + pbx) * 0.5, (gby + pby) * 0.5, 10.0, 2.4, linkAng, bdrCol, 10, wList)
+            end
         end
     end
     if gp.ghostId and wList then
@@ -3941,25 +3953,29 @@ local function DrawSingleGhostOnSelectionCanvas(outer, pc, gp, compactGhosts, re
     end
 end
 
-function Perf.DrawSingleDeleteMark(outer, dm)
+function Perf.DrawSingleDeleteMark(outer, dm, compactDel)
     local canvas = MapUI and MapUI.SelectionCanvas
     if not Core.IsValidObj(canvas) or not dm then return end
-    local nBefore = (canvas.GetChildrenCount and canvas:GetChildrenCount()) or 0
-    local delFillCol = { R = 0.88, G = 0.10, B = 0.10, A = 0.44 }
+    local wList = dm.addr and {} or nil
+    local delFillCol = { R = 0.90, G = 0.12, B = 0.12, A = compactDel and 0.62 or 0.44 }
     local delBdrCol  = { R = 1.00, G = 0.22, B = 0.22, A = 0.98 }
     local delXCol    = { R = 1.00, G = 0.16, B = 0.16, A = 1.00 }
     local function drawMark(bx, by, pxW, pxH)
-        AddBorderFast(outer, canvas, bx, by, pxW, pxH, delFillCol, 3)
-        RenderBorderOutline(outer, canvas, bx, by, pxW, pxH, 2.5, delBdrCol, 4)
-        local xLen = math.max(12.0, math.min(pxW, pxH) * 0.72)
-        local xThick = math.max(2.6, math.min(5.0, xLen * 0.13))
-        for _, ang in ipairs({ 45.0, -45.0 }) do
-            local bar = AddBorderFast(outer, canvas, bx, by, xLen, xThick, delXCol, 5)
-            if bar then
-                pcall(function()
-                    bar:SetRenderTransformPivot(ALIGN_CENTER)
-                    if bar.SetRenderTransformAngle then bar:SetRenderTransformAngle(ang) end
-                end)
+        local bf = AddBorderFast(outer, canvas, bx, by, pxW, pxH, delFillCol, 3)
+        if wList and bf then wList[#wList + 1] = bf end
+        if not compactDel then
+            RenderBorderOutline(outer, canvas, bx, by, pxW, pxH, 2.5, delBdrCol, 4, wList)
+            local xLen = math.max(12.0, math.min(pxW, pxH) * 0.72)
+            local xThick = math.max(2.6, math.min(5.0, xLen * 0.13))
+            for _, ang in ipairs({ 45.0, -45.0 }) do
+                local bar = AddBorderFast(outer, canvas, bx, by, xLen, xThick, delXCol, 5)
+                if bar then
+                    pcall(function()
+                        bar:SetRenderTransformPivot(ALIGN_CENTER)
+                        if bar.SetRenderTransformAngle then bar:SetRenderTransformAngle(ang) end
+                    end)
+                    if wList then wList[#wList + 1] = bar end
+                end
             end
         end
     end
@@ -3972,14 +3988,8 @@ function Perf.DrawSingleDeleteMark(outer, dm)
         local pbx, pby = WorldToBaseCanvas(dm.pairX, dm.pairY)
         drawMark(pbx, pby, pxW, pxH)
     end
-    if dm.addr and canvas.GetChildrenCount and canvas.GetChildAt then
+    if dm.addr and wList then
         Perf.DeleteWidgetsByAddr = Perf.DeleteWidgetsByAddr or {}
-        local wList = {}
-        local nAfter = canvas:GetChildrenCount()
-        for ci = nBefore, nAfter - 1 do
-            local ch = canvas:GetChildAt(ci)
-            if Core.IsValidObj(ch) then wList[#wList + 1] = ch end
-        end
         Perf.DeleteWidgetsByAddr[dm.addr] = wList
     end
 end
@@ -4020,26 +4030,44 @@ function Perf.AddDeleteWidgets(newDeletes)
     local myFullGen = Perf.SelRenderGen or 0
     local dIdx = 1
     local totalD = #newDeletes
+    local compactDel = (totalD > 25)
     local dTicks = 0
+    local dTotalMs, dMaxMs, dWorstDt = 0.0, 0.0, 0.0
+    local dWall0 = os.clock()
+    Perf.Prof.SetPump("addDeletes", true)
     local function pumpAddDel()
-        if (Perf.SelRenderGen or 0) ~= myFullGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then return end
-        local budgetEnd = os.clock() + 0.0028
+        if (Perf.SelRenderGen or 0) ~= myFullGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then
+            Perf.Prof.SetPump("addDeletes", false)
+            return
+        end
+        local td0 = os.clock()
+        local budgetEnd = td0 + 0.0022
         local ops = 0
-        while dIdx <= totalD and (ops < 12 or os.clock() < budgetEnd) and ops < 60 do
+        while dIdx <= totalD and (ops < 1 or os.clock() < budgetEnd) and ops < 25 do
             local dm = newDeletes[dIdx]
             dIdx = dIdx + 1
             if math.abs((dm.z or floor.z) - floor.z) <= 250.0 then
                 ops = ops + 1
-                Perf.DrawSingleDeleteMark(outer, dm)
+                Perf.DrawSingleDeleteMark(outer, dm, compactDel)
             end
         end
         dTicks = dTicks + 1
         local isDone = (dIdx > totalD)
-        if isDone or (dTicks % 8) == 0 then
+        if isDone or (dTicks % 10) == 0 then
             Perf.InvalidateSelectionCache()
         end
+        local sms = (os.clock() - td0) * 1000.0
+        dTotalMs = dTotalMs + sms
+        if sms > dMaxMs then dMaxMs = sms end
+        if (Perf.Prof.lastDtMs or 0) > dWorstDt then dWorstDt = Perf.Prof.lastDtMs end
+        Perf.Prof.NoteEvent(string.format("AddDel(%d,%.1fms)", ops, sms))
         if not isDone then
             ExecuteInGameThreadAfterFrames(1, pumpAddDel)
+        else
+            Perf.Prof.SetPump("addDeletes", false)
+            local selW = select(1, Perf.Prof.GetCanvasCounts())
+            Core.Log(string.format("[StationMapProf] AddDeletesDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d compact=%s",
+                totalD, dTicks, dTotalMs, dMaxMs, (os.clock() - dWall0) * 1000.0, dWorstDt, selW, tostring(compactDel)))
         end
     end
     pumpAddDel()
@@ -4074,9 +4102,9 @@ local function AppendGhostsToSelectionCanvas(newGhosts, onDone)
             return
         end
         local tg0 = os.clock()
-        local budgetEnd = tg0 + 0.0028
+        local budgetEnd = tg0 + 0.0022
         local ops = 0
-        while gIdx <= totalG and (ops < 12 or os.clock() < budgetEnd) and ops < 60 do
+        while gIdx <= totalG and (ops < 1 or os.clock() < budgetEnd) and ops < 20 do
             local gp = newGhosts[gIdx]
             gIdx = gIdx + 1
             if math.abs((gp.z or floor.z) - floor.z) <= 250.0 then
@@ -4164,9 +4192,9 @@ local function RefreshSelectionLayer(selectionOnly)
                 return
             end
             local ts0 = os.clock()
-            local budgetEnd = ts0 + 0.0028
+            local budgetEnd = ts0 + 0.0022
             local ops = 0
-            while sIdx <= #selList and (ops < 20 or os.clock() < budgetEnd) and ops < 120 do
+            while sIdx <= #selList and (ops < 2 or os.clock() < budgetEnd) and ops < 30 do
                 local rm = selList[sIdx]
                 sIdx = sIdx + 1
                 ops = ops + 1
@@ -4244,17 +4272,17 @@ local function RefreshSelectionLayer(selectionOnly)
         if mySelGen ~= Perf.SelRenderGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then
             return
         end
-        local budgetEnd = os.clock() + 0.0028
+        local budgetEnd = os.clock() + 0.0022
         local ops = 0
 
-        while dIdx <= #delList and (ops < 10 or os.clock() < budgetEnd) and ops < 60 do
+        while dIdx <= #delList and (ops < 1 or os.clock() < budgetEnd) and ops < 25 do
             local dm = delList[dIdx]
             dIdx = dIdx + 1
             ops = ops + 1
-            Perf.DrawSingleDeleteMark(outer, dm)
+            Perf.DrawSingleDeleteMark(outer, dm, #delList > 25)
         end
 
-        while dIdx > #delList and gIdx <= #ghostList and (ops < 12 or os.clock() < budgetEnd) and ops < 60 do
+        while dIdx > #delList and gIdx <= #ghostList and (ops < 1 or os.clock() < budgetEnd) and ops < 20 do
             local gp = ghostList[gIdx]
             gIdx = gIdx + 1
             ops = ops + 1
@@ -4474,6 +4502,7 @@ RefreshStationMapCanvas = function(machinesOnly)
             end
         end
 
+        local tGrid0 = os.clock()
         local tiledGridOk = false
         if useRT and Perf.RT and Perf.RT.GetOrCreateGridTileRT then
             local screenCellPx = CELL_CM * ViewTransform.scale
@@ -4495,9 +4524,9 @@ RefreshStationMapCanvas = function(machinesOnly)
                         end
                         local br = gridImg.Brush
                         if not br then return false end
-                        br.Tiling = 2 -- ESlateBrushTileType::Both
+                        pcall(function() br.Tiling = 2 end) -- ESlateBrushTileType::Both
                         if gridImg.SetBrush then
-                            gridImg:SetBrush(br)
+                            pcall(function() gridImg:SetBrush(br) end)
                         end
                         local gs = MapUI.MapCanvas:AddChildToCanvas(gridImg)
                         if not Core.IsValidObj(gs) then return false end
@@ -4515,6 +4544,7 @@ RefreshStationMapCanvas = function(machinesOnly)
                         LastGridZoomRatio = ViewTransform.scale / BASE_PX_PER_CM
                         tiledGridOk = true
                     else
+                        Core.Log(string.format("[StationMapProf] TiledGrid fallback ok=%s res=%s", tostring(okSetup), tostring(setupRes)))
                         pcall(function() gridImg:RemoveFromParent() end)
                     end
                 end
@@ -4525,7 +4555,10 @@ RefreshStationMapCanvas = function(machinesOnly)
             addGridAxisLines(minRow, maxRow, false, gridSpanW, gridMidX)
             UpdateGridAppearanceForZoom(ViewTransform.scale / BASE_PX_PER_CM)
         end
+        rcTimings.grid = (os.clock() - tGrid0) * 1000.0
+        rcTimings.tiledGrid = tiledGridOk
 
+        local tGeom0 = os.clock()
         local wallCountNow = (floor.walls and #floor.walls) or 0
         local platCountNow = (floor.platforms and #floor.platforms) or 0
         local floorGeom = floor._geomCache
@@ -4539,12 +4572,14 @@ RefreshStationMapCanvas = function(machinesOnly)
                 floorGeom = nil
             end
         end
+        rcTimings.geom = (os.clock() - tGeom0) * 1000.0
 
+        local tRects0 = os.clock()
         local deferredFloorRects = {}
         local fRectIdx = 1
         if floorGeom then
             local frList = floorGeom.floorRects
-            local syncLimit = math.min(#frList, 40)
+            local syncLimit = math.min(#frList, 6)
             for i = 1, syncLimit do
                 local fr = frList[i]
                 local mx, my = WorldToBaseCanvas(fr.cx, fr.cy)
@@ -4574,6 +4609,7 @@ RefreshStationMapCanvas = function(machinesOnly)
                 RenderBorderOutline(outer, MapUI.MapCanvas, mx, my, mw, mh, 5.5, COLORS.ModuleBorder, 4)
             end
         end
+        rcTimings.rects = (os.clock() - tRects0) * 1000.0
 
         if not useRT and floor.walls and #floor.walls > 0 then
             for _, w in ipairs(floor.walls) do
@@ -4599,9 +4635,9 @@ RefreshStationMapCanvas = function(machinesOnly)
                 staticPumpRunning = false
                 return
             end
-            local budgetEnd = os.clock() + 0.0025
+            local budgetEnd = os.clock() + 0.0022
             local fCount = 0
-            while fRectIdx <= #deferredFloorRects and (fCount < 16 or os.clock() < budgetEnd) and fCount < 60 do
+            while fRectIdx <= #deferredFloorRects and (fCount < 1 or os.clock() < budgetEnd) and fCount < 20 do
                 local fr = deferredFloorRects[fRectIdx]
                 local mx, my = WorldToBaseCanvas(fr.cx, fr.cy)
                 local mw = math.max(6.0, fr.w * BASE_PX_PER_CM) + 0.6
@@ -4612,7 +4648,7 @@ RefreshStationMapCanvas = function(machinesOnly)
             end
             local addedGrid = false
             local gCount = 0
-            while gIdx <= #deferredGridLines and (gCount < 6 or os.clock() < budgetEnd) and gCount < 20 do
+            while gIdx <= #deferredGridLines and (gCount < 2 or os.clock() < budgetEnd) and gCount < 12 do
                 local dg = deferredGridLines[gIdx]
                 local line, s = AddBorderFast(outer, MapUI.MapCanvas, dg.posX, dg.posY, dg.w, dg.h, COLORS.GridLine, 3)
                 if line and s then
@@ -5049,10 +5085,10 @@ RefreshStationMapCanvas = function(machinesOnly)
 
                 if idxCursor <= #toIndexQueue then
                     local tIdx0 = os.clock()
-                    local budgetEnd = tIdx0 + 0.0038
+                    local budgetEnd = tIdx0 + 0.0025
                     local indexed = 0
                     local defer = (not rtWallsFlushed)
-                    while idxCursor <= #toIndexQueue and (indexed < 35 or os.clock() < budgetEnd) and indexed < 240 do
+                    while idxCursor <= #toIndexQueue and (indexed < 2 or os.clock() < budgetEnd) and indexed < 60 do
                         local curMe = toIndexQueue[idxCursor]
                         indexOneMachineRT(curMe, defer)
                         idxCursor = idxCursor + 1
@@ -5946,8 +5982,9 @@ RefreshStationMapCanvas = function(machinesOnly)
     RefreshSelectionLayer()
     ApplyViewTransform()
     RefreshDynamicOverlay()
-    Core.Log(string.format("[StationMapProf] RefreshCanvasDone total=%.1fms preRT=%.1fms addWalls=%.1fms machinesOnly=%s floor=%d walls=%d mach=%d %s",
-        (os.clock() - tRC0) * 1000.0, rcTimings.preRT or 0.0, rcTimings.addWalls or 0.0, tostring(machinesOnly == true), SelectedFloorIdx,
+    Core.Log(string.format("[StationMapProf] RefreshCanvasDone total=%.1fms preRT=%.1fms(grid=%.1fms tiled=%s geom=%.1fms rects=%.1fms) addWalls=%.1fms machinesOnly=%s floor=%d walls=%d mach=%d %s",
+        (os.clock() - tRC0) * 1000.0, rcTimings.preRT or 0.0, rcTimings.grid or 0.0, tostring(rcTimings.tiledGrid), rcTimings.geom or 0.0, rcTimings.rects or 0.0,
+        rcTimings.addWalls or 0.0, tostring(machinesOnly == true), SelectedFloorIdx,
         (floor and floor.walls and #floor.walls) or 0, (floor and floor.machines and #floor.machines) or 0, Perf.Prof.GetFpsStr()))
 end
 
@@ -6006,7 +6043,29 @@ RebuildFloorButtons = function()
                     SelectedGhosts = {}
                     ViewTransform.hasFitted = false
                     RebuildFloorButtons()
-                    RefreshStationMapCanvas()
+                    local targetFl = CurrentFloors[SelectedFloorIdx]
+                    local wNow = (targetFl and targetFl.walls and #targetFl.walls) or 0
+                    local pNow = (targetFl and targetFl.platforms and #targetFl.platforms) or 0
+                    local cachedG = targetFl and targetFl._geomCache
+                    if targetFl and Perf.RT and Perf.RT.BuildFloorGeometryAsync
+                        and not (cachedG and cachedG.wallCount == wNow and cachedG.platCount == pNow)
+                    then
+                        local switchIdx = SelectedFloorIdx
+                        Perf.RT.BuildFloorGeometryAsync(targetFl, function(geom)
+                            if geom then
+                                geom.wallCount = wNow
+                                geom.platCount = pNow
+                                targetFl._geomCache = geom
+                            end
+                            if IsMapOpen() and SelectedFloorIdx == switchIdx then
+                                RefreshStationMapCanvas()
+                            end
+                        end, function()
+                            return (not IsMapOpen()) or (SelectedFloorIdx ~= switchIdx)
+                        end)
+                    else
+                        RefreshStationMapCanvas()
+                    end
                 end)
             end,
             FloorRailButtons
@@ -6187,7 +6246,13 @@ local function CopySelectedMachines()
 
     ClipboardGen = ClipboardGen + 1
     GhostPreviewSig = nil
-    for _, e in ipairs(list) do
+    Perf.CopyGen = (Perf.CopyGen or 0) + 1
+    local myCopyGen = Perf.CopyGen
+    local newClip = {}
+    local cIdx = 1
+    local totalList = #list
+
+    local function processCopyOne(e)
         local cellsX = e.cellsX or 1
         local cellsY = e.cellsY or 1
         local mCfg = e.machineConfig or ((e.cat ~= "Conveyor") and Core.IsValidObj(e.machine) and CaptureMachineConfig(e.machine) or nil)
@@ -6201,7 +6266,7 @@ local function CopySelectedMachines()
             mCfg = mCfg or {}
             mCfg.config = ugLen
         end
-        table.insert(Clipboard, {
+        newClip[#newClip + 1] = {
             buildable = e.buildable,
             dx = e.x - anchorX,
             dy = e.y - anchorY,
@@ -6217,19 +6282,57 @@ local function CopySelectedMachines()
             actorClsPath = e.actorClsPath,
             sprite = e.sprite,
             name = e.displayName,
-        })
+        }
     end
 
-    -- Deselect original machines once copied so pressing X after a misplaced paste won't mark originals for deletion
-    SelectedMachines = {}
-    SelectedGhosts = {}
-    InteractionMode = "Paste"
-    PendingRotationDeg = 0
-    RefreshSelectionLayer(true)
-    RefreshDynamicOverlay()
-    local copyMs = (os.clock() - tCopy0) * 1000.0
-    Perf.Prof.NoteEvent(string.format("Copy(%d,%.1fms)", #Clipboard, copyMs))
-    Core.Log(string.format("[StationMapProf] Copy count=%d took=%.1fms %s", #Clipboard, copyMs, Perf.Prof.GetFpsStr()))
+    local function finishCopy(slices, luaTotalMs, maxSliceMs)
+        if myCopyGen ~= Perf.CopyGen or not IsMapOpen() then return end
+        Clipboard = newClip
+        SelectedMachines = {}
+        SelectedGhosts = {}
+        InteractionMode = "Paste"
+        PendingRotationDeg = 0
+        RefreshSelectionLayer(true)
+        RefreshDynamicOverlay()
+        local wallMs = (os.clock() - tCopy0) * 1000.0
+        Perf.Prof.NoteEvent(string.format("Copy(%d,%.1fms)", #Clipboard, luaTotalMs))
+        Core.Log(string.format("[StationMapProf] Copy count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms %s",
+            #Clipboard, slices, luaTotalMs, maxSliceMs, wallMs, Perf.Prof.GetFpsStr()))
+    end
+
+    if totalList <= 20 then
+        for i = 1, totalList do processCopyOne(list[i]) end
+        local ms = (os.clock() - tCopy0) * 1000.0
+        finishCopy(1, ms, ms)
+    else
+        local slices, luaTot, maxS = 0, 0.0, 0.0
+        Perf.Prof.SetPump("copy", true)
+        local function pumpCopy()
+            if myCopyGen ~= Perf.CopyGen or not IsMapOpen() then
+                Perf.Prof.SetPump("copy", false)
+                return
+            end
+            local tc0 = os.clock()
+            local budgetEnd = tc0 + 0.0025
+            local ops = 0
+            while cIdx <= totalList and (ops < 1 or os.clock() < budgetEnd) and ops < 25 do
+                processCopyOne(list[cIdx])
+                cIdx = cIdx + 1
+                ops = ops + 1
+            end
+            local sms = (os.clock() - tc0) * 1000.0
+            slices = slices + 1
+            luaTot = luaTot + sms
+            if sms > maxS then maxS = sms end
+            if cIdx <= totalList then
+                ExecuteInGameThreadAfterFrames(1, pumpCopy)
+            else
+                Perf.Prof.SetPump("copy", false)
+                finishCopy(slices, luaTot, maxS)
+            end
+        end
+        pumpCopy()
+    end
 end
 
 local function CommitPendingGhosts()
@@ -6375,62 +6478,94 @@ local function CommitPendingGhosts()
                 if not Core.IsValidObj(pc2) then return end
 
                 local stillUnmatched = {}
-                for _, item in ipairs(pendingCfg) do
-                    local fl = CurrentFloors[item.floorIdx] or CurrentFloors[SelectedFloorIdx]
-                    local bestM, bestD2 = nil, 45.0 * 45.0
-                    local expectedBldAddr = Core.IsValidObj(item.buildable) and item.buildable:GetAddress() or nil
-                    if fl and fl.machines then
-                        for _, me in ipairs(fl.machines) do
-                            if Core.IsValidObj(me.machine) then
-                                local mAddr = me.machine:GetAddress()
-                                if not preExistingAddrs[mAddr] and not matchedAddrs[mAddr] then
-                                    local bldMatch = true
-                                    if expectedBldAddr then
-                                        local mBld = StationData.GetMachineBuildable and StationData.GetMachineBuildable(me.machine) or nil
-                                        if Core.IsValidObj(mBld) and mBld:GetAddress() ~= expectedBldAddr then
-                                            bldMatch = false
-                                        end
-                                    end
-                                    if bldMatch then
+                local passList = pendingCfg
+                local pIdx = 1
+                local totalP = #passList
+                Perf.Prof.SetPump("applyConfig", true)
+
+                local function pumpConfigMatch()
+                    if not Core.IsValidObj(pc2) then
+                        Perf.Prof.SetPump("applyConfig", false)
+                        return
+                    end
+                    local tc0 = os.clock()
+                    local budgetEnd = tc0 + 0.0025
+                    local ops = 0
+                    while pIdx <= totalP and (ops < 1 or os.clock() < budgetEnd) and ops < 10 do
+                        local item = passList[pIdx]
+                        pIdx = pIdx + 1
+                        ops = ops + 1
+                        local fl = CurrentFloors[item.floorIdx] or CurrentFloors[SelectedFloorIdx]
+                        local bestM, bestD2 = nil, 45.0 * 45.0
+                        local expectedBldAddr = Core.IsValidObj(item.buildable) and item.buildable:GetAddress() or nil
+                        if fl and fl.machines then
+                            for _, me in ipairs(fl.machines) do
+                                if Core.IsValidObj(me.machine) then
+                                    local mAddr = me.machine:GetAddress()
+                                    if not preExistingAddrs[mAddr] and not matchedAddrs[mAddr] then
                                         local dx = (me.x or 0) - item.x
                                         local dy = (me.y or 0) - item.y
                                         local d2 = dx * dx + dy * dy
                                         if d2 < bestD2 then
-                                            bestD2 = d2
-                                            bestM = me.machine
+                                            local bldMatch = true
+                                            if expectedBldAddr then
+                                                local mBld = StationData.GetMachineBuildable and StationData.GetMachineBuildable(me.machine) or nil
+                                                if Core.IsValidObj(mBld) and mBld:GetAddress() ~= expectedBldAddr then
+                                                    bldMatch = false
+                                                end
+                                            end
+                                            if bldMatch then
+                                                bestD2 = d2
+                                                bestM = me.machine
+                                            end
                                         end
                                     end
                                 end
                             end
                         end
-                    end
-                    if Core.IsValidObj(bestM) then
-                        local bestAddr = bestM:GetAddress()
-                        matchedAddrs[bestAddr] = true
-                        if ApplyMachineConfig(pc2, bestM, item.machineConfig) then
-                            cfgApplied = cfgApplied + 1
-                            table.insert(configuredAddrs, bestAddr)
+                        if Core.IsValidObj(bestM) then
+                            local bestAddr = bestM:GetAddress()
+                            matchedAddrs[bestAddr] = true
+                            if ApplyMachineConfig(pc2, bestM, item.machineConfig) then
+                                cfgApplied = cfgApplied + 1
+                                table.insert(configuredAddrs, bestAddr)
+                            end
+                        else
+                            table.insert(stillUnmatched, item)
                         end
-                    else
-                        table.insert(stillUnmatched, item)
                     end
-                end
 
-                pendingCfg = stillUnmatched
-                if #pendingCfg > 0 and os.clock() < pollDeadline then
-                    ExecuteInGameThreadWithDelay(150, pollNewMachinesAndConfig)
-                else
-                    Core.Log(string.format("[StationMap] Applied machine configs to %d / %d configured machine(s)", cfgApplied, #builtWithConfig))
-                    if IsMapOpen() and #configuredAddrs > 0 and RefreshSingleMachineVisual then
-                        ExecuteInGameThreadWithDelay(150, function()
-                            if IsMapOpen() then
-                                for _, addr in ipairs(configuredAddrs) do
-                                    RefreshSingleMachineVisual(addr)
+                    if pIdx <= totalP then
+                        ExecuteInGameThreadAfterFrames(1, pumpConfigMatch)
+                        return
+                    end
+
+                    Perf.Prof.SetPump("applyConfig", false)
+                    pendingCfg = stillUnmatched
+                    if #pendingCfg > 0 and os.clock() < pollDeadline then
+                        ExecuteInGameThreadWithDelay(150, pollNewMachinesAndConfig)
+                    else
+                        Core.Log(string.format("[StationMap] Applied machine configs to %d / %d configured machine(s)", cfgApplied, #builtWithConfig))
+                        if IsMapOpen() and #configuredAddrs > 0 and RefreshSingleMachineVisual then
+                            local rIdx = 1
+                            local function pumpRefreshCfgVisuals()
+                                if not IsMapOpen() then return end
+                                local deadline = os.clock() + 0.0025
+                                local cnt = 0
+                                while rIdx <= #configuredAddrs and (cnt < 2 or os.clock() < deadline) and cnt < 20 do
+                                    RefreshSingleMachineVisual(configuredAddrs[rIdx])
+                                    rIdx = rIdx + 1
+                                    cnt = cnt + 1
+                                end
+                                if rIdx <= #configuredAddrs then
+                                    ExecuteInGameThreadAfterFrames(1, pumpRefreshCfgVisuals)
                                 end
                             end
-                        end)
+                            ExecuteInGameThreadWithDelay(150, pumpRefreshCfgVisuals)
+                        end
                     end
                 end
+                pumpConfigMatch()
             end
 
             pollNewMachinesAndConfig = function()

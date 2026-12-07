@@ -941,7 +941,7 @@ function RT.CreateFloorRenderer(opts)
                             end
                         end
                     end
-                    if ops >= 6 and os.clock() >= budgetEnd then break end
+                    if ops >= 1 and os.clock() >= budgetEnd then break end
                 end
                 stats.machinesMs = stats.machinesMs + (os.clock() - tm0) * 1000.0
                 if ds.idx > #machines then ds.phase = 5; ds.idx = 1 end
@@ -961,7 +961,7 @@ function RT.CreateFloorRenderer(opts)
                     DrawDashedLine(canvas, x1, y1, x2, y2, lk.lineCol, 2.6, 10.0, 6.0)
                     local linkAng = math.deg(math.atan(y2 - y1, x2 - x1))
                     DrawChevron(canvas, (x1 + x2) * 0.5, (y1 + y2) * 0.5, 11.0, 2.4, linkAng, lk.arrowCol)
-                    if ops >= 10 and os.clock() >= budgetEnd then break end
+                    if ops >= 2 and os.clock() >= budgetEnd then break end
                 end
                 if ds.idx > #links then ds.phase = 6; ds.idx = 1 end
             end
@@ -978,7 +978,7 @@ function RT.CreateFloorRenderer(opts)
                     DrawFilledRect(canvas, whiteTex, px, py, PORT_PX, PORT_PX, COL_PORT_OUT, 0.0)
                     DrawFilledRect(canvas, whiteTex, px, py, rimPortSz, rimPortSz, COL_PORT_RIM, 0.0)
                     DrawFilledRect(canvas, whiteTex, px, py, innerPortSz, innerPortSz, COL_PORT_IN, 0.0)
-                    if ops >= 20 and os.clock() >= budgetEnd then break end
+                    if ops >= 4 and os.clock() >= budgetEnd then break end
                 end
                 if ds.idx > #ports then ds.phase = 7 end
             end
