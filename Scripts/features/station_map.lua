@@ -170,6 +170,7 @@ local RenderedPorts = {}     -- unconnected item ports: { idx, x, y, halfW, half
 -- Consolidated performance state & helpers (single local table to stay well under Lua's 200-local limit)
 Perf = {
     RT = require("station_map_rt"),
+    Native = require("station_map_native"),
     ActiveRT = nil,
     FloorRTCache = {},          -- floorIdx -> cached RT floor state for instant <1ms floor switching (3-floor LRU cap)
     FloorRTCacheStation = nil,  -- station address string owning FloorRTCache
@@ -298,9 +299,11 @@ function Perf.Prof.OnTickEnd(tStart, modeStr, ghostCount)
         local selW, prevW = P.GetCanvasCounts()
         local prevStr = (#P.prevEvents > 0) and table.concat(P.prevEvents, ";") or "none"
         local curStr = (#P.curEvents > 0) and table.concat(P.curEvents, ";") or "none"
-        Core.Log(string.format("[StationMapProf] HITCH dt=%.1fms (%.1ffps) tickLua=%.1fms prev=[%s] cur=[%s] pumps=[%s] mode=%s ghosts=%d selW=%d prevW=%d",
-            dtMs, 1000.0 / math.max(0.1, dtMs), tickLuaMs, prevStr, curStr, P.ActivePumpsStr(),
-            tostring(modeStr or "?"), ghostCount or 0, selW, prevW))
+        if Core.DEBUG_DIAG then
+            Core.Log(string.format("[StationMapProf] HITCH dt=%.1fms (%.1ffps) tickLua=%.1fms prev=[%s] cur=[%s] pumps=[%s] mode=%s ghosts=%d selW=%d prevW=%d",
+                dtMs, 1000.0 / math.max(0.1, dtMs), tickLuaMs, prevStr, curStr, P.ActivePumpsStr(),
+                tostring(modeStr or "?"), ghostCount or 0, selW, prevW))
+        end
     end
 
     if (now - P.winStart) >= 1.0 and P.winFrames > 0 then
@@ -310,9 +313,11 @@ function Perf.Prof.OnTickEnd(tStart, modeStr, ghostCount)
         local hasPumps = (next(P.activePumps) ~= nil)
         if avgFps < 55.0 or P.winMaxDt >= 22.0 or P.winHadActivity or hasPumps then
             local selW, prevW = P.GetCanvasCounts()
-            Core.Log(string.format("[StationMapProf] FPS avg=%.1f min=%.1f worstDt=%.1fms worstTickLua=%.1fms frames=%d mode=%s ghosts=%d selW=%d prevW=%d pumps=[%s]",
-                avgFps, minFps, P.winMaxDt, P.winMaxLua, P.winFrames,
-                tostring(modeStr or "?"), ghostCount or 0, selW, prevW, P.ActivePumpsStr()))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] FPS avg=%.1f min=%.1f worstDt=%.1fms worstTickLua=%.1fms frames=%d mode=%s ghosts=%d selW=%d prevW=%d pumps=[%s]",
+                    avgFps, minFps, P.winMaxDt, P.winMaxLua, P.winFrames,
+                    tostring(modeStr or "?"), ghostCount or 0, selW, prevW, P.ActivePumpsStr()))
+            end
         end
         P.winStart = now
         P.winFrames = 0
@@ -373,6 +378,30 @@ end
 
 function Perf.DestroyActiveRT()
     Perf.LastPendingSig = nil
+    if MapUI then
+        for _, k in ipairs({ "GridTileImg", "NativeFloorImg", "NativeBeltsImg", "NativeOverlayImg", "NativePreviewImg" }) do
+            local img = MapUI[k]
+            if Core.IsValidObj(img) and img.SetBrushResourceObject then
+                pcall(function() img:SetBrushResourceObject(nil) end)
+            end
+        end
+        MapUI.NativeOverlayIconPool = nil
+        MapUI.NativePreviewImg = nil
+        MapUI.NativePreviewTex = nil
+        if MapUI.NativeFloorImgs then
+            for i = 1, #MapUI.NativeFloorImgs do
+                local img = MapUI.NativeFloorImgs[i]
+                if Core.IsValidObj(img) and img.SetBrushResourceObject then
+                    pcall(function() img:SetBrushResourceObject(nil) end)
+                end
+            end
+        end
+        MapUI.NativeFloorImgs = nil
+        MapUI.NativeFloorTex = nil
+        MapUI.NativeFloorTexList = nil
+        MapUI.NativeBeltsTex = nil
+        MapUI.NativeOverlayTex = nil
+    end
     if MapUI and Core.IsValidObj(MapUI.GridTileImg) then
         pcall(function()
             if MapUI.GridTileImg.SetBrushResourceObject then
@@ -3094,18 +3123,18 @@ end
 
 local REPLACE_ICON_COL = { R = 0.85, G = 0.97, B = 1.00, A = 0.98 }
 local function DrawReplaceIcon(outer, canvas, cx, cy, pxW, pxH, zOrder, outWidgets)
-    -- Crisp opposing horizontal swap arrows (⇄) centered on the blue replace ghost
+    -- Crisp opposing horizontal swap arrows (â‡„) centered on the blue replace ghost
     local dim = math.max(12.0, math.min(pxW, pxH) * 0.44)
     local barLen = dim * 0.72
     local thick = math.max(2.0, dim * 0.14)
     local offY = dim * 0.24
     local tipLen = math.max(4.5, dim * 0.30)
 
-    -- Top arrow pointing RIGHT (→)
+    -- Top arrow pointing RIGHT (â†’)
     local b1 = AddBorderFast(outer, canvas, cx - dim * 0.04, cy - offY, barLen, thick, REPLACE_ICON_COL, zOrder)
     if outWidgets and b1 then outWidgets[#outWidgets + 1] = b1 end
     AddMiniChevronAt(outer, canvas, cx + barLen * 0.42, cy - offY, tipLen, thick, 0.0, REPLACE_ICON_COL, zOrder, outWidgets)
-    -- Bottom arrow pointing LEFT (←)
+    -- Bottom arrow pointing LEFT (â†)
     local b2 = AddBorderFast(outer, canvas, cx + dim * 0.04, cy + offY, barLen, thick, REPLACE_ICON_COL, zOrder)
     if outWidgets and b2 then outWidgets[#outWidgets + 1] = b2 end
     AddMiniChevronAt(outer, canvas, cx - barLen * 0.42, cy + offY, tipLen, thick, 180.0, REPLACE_ICON_COL, zOrder, outWidgets)
@@ -3134,7 +3163,7 @@ local function CountTableKeys(t)
 end
 
 UpdateStatusBanner = function(textOverride)
-    if not MapUI then return end
+    if not MapUI or not IsMapOpen() then return end
     local selCount = CountTableKeys(SelectedMachines) + CountTableKeys(SelectedGhosts)
     if Core.IsValidObj(MapUI.SelPillWrap) and Core.IsValidObj(MapUI.SelPillText) then
         pcall(function()
@@ -3152,7 +3181,7 @@ UpdateStatusBanner = function(textOverride)
     if Core.IsValidObj(MapUI.ModePillWrap) and Core.IsValidObj(MapUI.ModePillText) then
         local modeMsg = textOverride
         if not modeMsg and InteractionMode == "Paste" then
-            modeMsg = string.format("Pasting %d  (%d°)", #Clipboard, PendingRotationDeg)
+            modeMsg = string.format("Pasting %d  (%dÂ°)", #Clipboard, PendingRotationDeg)
         end
         pcall(function()
             if modeMsg and modeMsg ~= "" then
@@ -3313,7 +3342,7 @@ local function RefreshModificationCostPanel(summary, freshPC)
                 amtStr = string.format("%dx", entry.net)
                 amtCol = COST_TXT_REFUND
             elseif isCreative then
-                amtStr = string.format("∞/%dx", entry.net)
+                amtStr = string.format("âˆž/%dx", entry.net)
                 amtCol = COST_TXT_OK
             else
                 amtStr = string.format("%d/%dx", entry.have, entry.net)
@@ -3341,7 +3370,7 @@ local function RefreshModificationCostPanel(summary, freshPC)
 end
 
 UpdateActionBar = function(force)
-    if not MapUI then return end
+    if not MapUI or not IsMapOpen() then return end
     local delCount = CountTableKeys(PendingDeletes)
     local pendingN = #PendingGhosts + delCount
     local sig = string.format("%d:%d:%s", #PendingGhosts, delCount, tostring(ApplyInProgress))
@@ -3361,8 +3390,10 @@ UpdateActionBar = function(force)
     if pendingN > 0 or ((tAct2 - tAct0) * 1000.0) >= 2.0 then
         local totMs = (tAct2 - tAct0) * 1000.0
         Perf.Prof.NoteEvent(string.format("ActionBar(%.1fms)", totMs))
-        Core.Log(string.format("[StationMapProf] UpdateActionBar total=%.1fms mat=%.1fms costUI=%.1fms ghosts=%d dels=%d entries=%d %s",
-            totMs, (tAct1 - tAct0) * 1000.0, (tAct2 - tAct1) * 1000.0, #PendingGhosts, delCount, #(matSummary.entries or {}), Perf.Prof.GetFpsStr()))
+        if Core.DEBUG_DIAG then
+            Core.Log(string.format("[StationMapProf] UpdateActionBar total=%.1fms mat=%.1fms costUI=%.1fms ghosts=%d dels=%d entries=%d %s",
+                totMs, (tAct1 - tAct0) * 1000.0, (tAct2 - tAct1) * 1000.0, #PendingGhosts, delCount, #(matSummary.entries or {}), Perf.Prof.GetFpsStr()))
+        end
     end
 
     if Core.IsValidObj(MapUI.ValidationBox) then
@@ -3612,12 +3643,17 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
     local pool = EnsureDynOverlayPool(outer, pc)
 
     -- 1. Box-select live marquee (pooled widgets, zero allocations per frame)
+    -- Start corner is anchored in world coordinates so panning/zooming expands the box across the map!
     if pool then
         if MouseState.lDraggingBox and MouseState.lastCursorMx and MouseState.lastCursorMy then
-            local x1 = math.min(MouseState.lStartX, MouseState.lastCursorMx)
-            local x2 = math.max(MouseState.lStartX, MouseState.lastCursorMx)
-            local y1 = math.min(MouseState.lStartY, MouseState.lastCursorMy)
-            local y2 = math.max(MouseState.lStartY, MouseState.lastCursorMy)
+            local sx, sy = MouseState.lStartX, MouseState.lStartY
+            if MouseState.lStartWorldX and MouseState.lStartWorldY then
+                sx, sy = WorldToCanvas(MouseState.lStartWorldX, MouseState.lStartWorldY)
+            end
+            local x1 = math.min(sx, MouseState.lastCursorMx)
+            local x2 = math.max(sx, MouseState.lastCursorMx)
+            local y1 = math.min(sy, MouseState.lastCursorMy)
+            local y2 = math.max(sy, MouseState.lastCursorMy)
             local bw = math.max(4.0, x2 - x1)
             local bh = math.max(4.0, y2 - y1)
             local bx = (x1 + x2) * 0.5
@@ -3686,82 +3722,172 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
                 Perf.GhostPreviewGen = (Perf.GhostPreviewGen or 0) + 1
                 local myPreviewGen = Perf.GhostPreviewGen
                 ClearCanvasChildren(MapUI.GhostPreviewCanvas)
+                MapUI.NativePreviewImg = nil
+                MapUI.NativePreviewTex = nil
                 local rad = math.rad(PendingRotationDeg)
                 local cosA, sinA = math.cos(rad), math.sin(rad)
                 local clipSnap = Clipboard
-                local skipBeltOutline = (#clipSnap > 30)
-                local pIdx = 1
                 local totalP = #clipSnap
-                local pTicks = 0
-                local pTotalMs, pMaxMs, pWorstDt = 0.0, 0.0, 0.0
-                local pWall0 = os.clock()
-                Perf.Prof.SetPump("ghostPreview", true)
+                local useNativePrev = (Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable()) == true
 
-                local function pumpGhostPreview()
-                    if myPreviewGen ~= Perf.GhostPreviewGen or GhostPreviewSig ~= sig or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.GhostPreviewCanvas) then
-                        Perf.Prof.SetPump("ghostPreview", false)
-                        return
-                    end
-                    local tp0 = os.clock()
-                    local budgetEnd = tp0 + 0.0022
-                    local built = 0
-                    while pIdx <= totalP and (built < 1 or os.clock() < budgetEnd) and built < 20 do
-                        local item = clipSnap[pIdx]
-                        pIdx = pIdx + 1
-                        built = built + 1
+                if useNativePrev then
+                    -- Hybrid C++ floating preview: 1 crisp C++ image for ALL boxes, borders, conveyor arrows,
+                    -- and underground links + lightweight UImage icons ONLY for non-conveyor machines!
+                    local prevGhosts = {}
+                    local iconCount = 0
+                    for i = 1, totalP do
+                        local item = clipSnap[i]
                         local rdx = item.dx * cosA - item.dy * sinA
                         local rdy = item.dx * sinA + item.dy * cosA
                         local fYaw = (item.yaw or 0.0) + PendingRotationDeg
                         local rx, ry = GetRotatedCellDims(item.cellsX or 1, item.cellsY or 1, fYaw)
-                        local pxW = rx * BASE_CELL_PX
-                        local pxH = ry * BASE_CELL_PX
-                        local offBx = rdx * BASE_PX_PER_CM
-                        local offBy = rdy * BASE_PX_PER_CM
-                        local itemCat = item.cat or "Other"
-                        CreateMachineVisualWidget(MapUI.Window, pc, outer, MapUI.GhostPreviewCanvas, offBx, offBy, pxW, pxH, fYaw, itemCat, item.sprite, true, true, 55, false, nil, skipBeltOutline)
-                        local clsLow = (item.actorClsPath or ""):lower()
-                        if (not skipBeltOutline) and (clsLow:find("splitter", 1, true) or clsLow:find("balancer", 1, true)) then
-                            AddSplitterOrBalancerChevrons(outer, MapUI.GhostPreviewCanvas, offBx, offBy, pxW, pxH, fYaw, clsLow, 57)
-                        elseif clsLow:find("underground", 1, true) then
-                            if not skipBeltOutline then
-                                AddMiniChevronAt(outer, MapUI.GhostPreviewCanvas, offBx, offBy, math.min(pxW, pxH) * 0.30, 2.2, fYaw, COLORS.GhostBorderOk, 57)
-                            end
-                            if item.pairDx and item.pairDy then
-                                local rpdx = item.pairDx * cosA - item.pairDy * sinA
-                                local rpdy = item.pairDx * sinA + item.pairDy * cosA
-                                local pBx = offBx + rpdx * BASE_PX_PER_CM
-                                local pBy = offBy + rpdy * BASE_PX_PER_CM
-                                CreateMachineVisualWidget(MapUI.Window, pc, outer, MapUI.GhostPreviewCanvas, pBx, pBy, pxW, pxH, fYaw, itemCat, item.sprite, true, true, 55, false, nil, skipBeltOutline)
-                                if not skipBeltOutline then
-                                    AddMiniChevronAt(outer, MapUI.GhostPreviewCanvas, pBx, pBy, math.min(pxW, pxH) * 0.30, 2.2, fYaw, COLORS.GhostBorderOk, 57)
-                                    RenderDashedLine(outer, MapUI.GhostPreviewCanvas, offBx, offBy, pBx, pBy, COLORS.GhostBorderOk, 2.6, 10.0, 6.0, 58)
-                                    local linkAng = math.deg(math.atan(pBy - offBy, pBx - offBx))
-                                    AddMiniChevronAt(outer, MapUI.GhostPreviewCanvas, (offBx + pBx) * 0.5, (offBy + pBy) * 0.5, 10.0, 2.4, linkAng, COLORS.GhostBorderOk, 59)
+                        local pxW, pxH = rx * BASE_CELL_PX, ry * BASE_CELL_PX
+                        local offBx, offBy = rdx * BASE_PX_PER_CM, rdy * BASE_PX_PER_CM
+                        local pX, pY = nil, nil
+                        if item.pairDx and item.pairDy then
+                            local rpdx = item.pairDx * cosA - item.pairDy * sinA
+                            local rpdy = item.pairDx * sinA + item.pairDy * cosA
+                            pX = rdx + rpdx
+                            pY = rdy + rpdy
+                        end
+                        prevGhosts[#prevGhosts + 1] = {
+                            x = rdx, y = rdy, pairX = pX, pairY = pY,
+                            w = rx * CELL_CM, h = ry * CELL_CM,
+                            yaw = fYaw,
+                            isReplace = false,
+                            isConveyor = ((item.cat or "Other") == "Conveyor"),
+                        }
+                        if (item.cat or "Other") ~= "Conveyor" and item.sprite and Core.IsValidObj(item.sprite.tex) and iconCount < 250 then
+                            local sp = item.sprite
+                            local fillW, fillH = math.max(6.0, pxW - 2.0), math.max(6.0, pxH - 2.0)
+                            local iconDim = sp.fullTileTex and math.max(6.0, math.min(fillW, fillH)) or math.max(6.0, math.min(fillW * 0.82, fillH * 0.82))
+                            local function addPrevIcon(ix, iy)
+                                local img = CreateRawFast(PATHS.ImageClass, outer)
+                                if Core.IsValidObj(img) then
+                                    iconCount = iconCount + 1
+                                    pcall(function()
+                                        img:SetVisibility(3)
+                                        img:SetBrushFromTexture(sp.tex, false)
+                                        img:SetRenderOpacity(0.80)
+                                        if sp.directional and math.abs(fYaw) > 0.1 and img.SetRenderTransformAngle then
+                                            img:SetRenderTransformPivot(ALIGN_CENTER)
+                                            img:SetRenderTransformAngle(fYaw)
+                                        end
+                                    end)
+                                    local sl = MapUI.GhostPreviewCanvas:AddChildToCanvas(img)
+                                    SetCanvasSlot(sl, ix, iy, iconDim, iconDim, 0.5, 0.5, 56)
                                 end
+                            end
+                            addPrevIcon(offBx, offBy)
+                            if pX and pY then
+                                addPrevIcon(pX * BASE_PX_PER_CM, pY * BASE_PX_PER_CM)
                             end
                         end
                     end
-                    pTicks = pTicks + 1
-                    local isDone = (pIdx > totalP)
-                    if (isDone or (pTicks % 8) == 0) and Core.IsValidObj(MapUI.GhostPreviewInvBox) and MapUI.GhostPreviewInvBox.InvalidateLayoutAndVolatility then
-                        Perf.Prof.NoteEvent("InvalidatePreview")
+
+                    Perf.Native.RenderOverlayAsync(MapUI.PC, nil, prevGhosts, nil, CELL_CM,
+                        function()
+                            return (myPreviewGen ~= Perf.GhostPreviewGen) or (GhostPreviewSig ~= sig) or (not IsMapOpen()) or (not MapUI) or (not Core.IsValidObj(MapUI.GhostPreviewCanvas))
+                        end,
+                        function(tex, minX, minY, spanW, spanH)
+                            if myPreviewGen ~= Perf.GhostPreviewGen or GhostPreviewSig ~= sig or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.GhostPreviewCanvas) then return end
+                            if Core.IsValidObj(tex) then
+                                local img = CreateRawFast(PATHS.ImageClass, outer)
+                                if Core.IsValidObj(img) then
+                                    pcall(function()
+                                        img:SetVisibility(3)
+                                        if img.SetBrushResourceObject then img:SetBrushResourceObject(tex) end
+                                    end)
+                                    local sl = MapUI.GhostPreviewCanvas:AddChildToCanvas(img)
+                                    SetCanvasSlot(sl, minX * BASE_PX_PER_CM, minY * BASE_PX_PER_CM, spanW * BASE_PX_PER_CM, spanH * BASE_PX_PER_CM, 0.0, 0.0, 54)
+                                    MapUI.NativePreviewImg = img
+                                    MapUI.NativePreviewTex = tex
+                                end
+                            end
+                            if Core.IsValidObj(MapUI.GhostPreviewInvBox) and MapUI.GhostPreviewInvBox.InvalidateLayoutAndVolatility then
+                                pcall(function() MapUI.GhostPreviewInvBox:InvalidateLayoutAndVolatility() end)
+                            end
+                        end
+                    )
+                    if Core.IsValidObj(MapUI.GhostPreviewInvBox) and MapUI.GhostPreviewInvBox.InvalidateLayoutAndVolatility then
                         pcall(function() MapUI.GhostPreviewInvBox:InvalidateLayoutAndVolatility() end)
                     end
-                    local sms = (os.clock() - tp0) * 1000.0
-                    pTotalMs = pTotalMs + sms
-                    if sms > pMaxMs then pMaxMs = sms end
-                    if (Perf.Prof.lastDtMs or 0) > pWorstDt then pWorstDt = Perf.Prof.lastDtMs end
-                    Perf.Prof.NoteEvent(string.format("GhostPrev(%d,%.1fms)", built, sms))
-                    if not isDone then
-                        ExecuteInGameThreadAfterFrames(1, pumpGhostPreview)
-                    else
-                        Perf.Prof.SetPump("ghostPreview", false)
-                        local _, prevW = Perf.Prof.GetCanvasCounts()
-                        Core.Log(string.format("[StationMapProf] GhostPreviewDone items=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms prevW=%d",
-                            totalP, pTicks, pTotalMs, pMaxMs, (os.clock() - pWall0) * 1000.0, pWorstDt, prevW))
+                else
+                    local skipBeltOutline = (#clipSnap > 120)
+                    local pIdx = 1
+                    local pTicks = 0
+                    local pTotalMs, pMaxMs, pWorstDt = 0.0, 0.0, 0.0
+                    local pWall0 = os.clock()
+                    Perf.Prof.SetPump("ghostPreview", true)
+
+                    local function pumpGhostPreview()
+                        if myPreviewGen ~= Perf.GhostPreviewGen or GhostPreviewSig ~= sig or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.GhostPreviewCanvas) then
+                            Perf.Prof.SetPump("ghostPreview", false)
+                            return
+                        end
+                        local tp0 = os.clock()
+                        local budgetEnd = tp0 + 0.0022
+                        local built = 0
+                        while pIdx <= totalP and (built < 1 or os.clock() < budgetEnd) and built < 20 do
+                            local item = clipSnap[pIdx]
+                            pIdx = pIdx + 1
+                            built = built + 1
+                            local rdx = item.dx * cosA - item.dy * sinA
+                            local rdy = item.dx * sinA + item.dy * cosA
+                            local fYaw = (item.yaw or 0.0) + PendingRotationDeg
+                            local rx, ry = GetRotatedCellDims(item.cellsX or 1, item.cellsY or 1, fYaw)
+                            local pxW = rx * BASE_CELL_PX
+                            local pxH = ry * BASE_CELL_PX
+                            local offBx = rdx * BASE_PX_PER_CM
+                            local offBy = rdy * BASE_PX_PER_CM
+                            local itemCat = item.cat or "Other"
+                            CreateMachineVisualWidget(MapUI.Window, pc, outer, MapUI.GhostPreviewCanvas, offBx, offBy, pxW, pxH, fYaw, itemCat, item.sprite, true, true, 55, false, nil, skipBeltOutline)
+                            local clsLow = (item.actorClsPath or ""):lower()
+                            if (not skipBeltOutline) and (clsLow:find("splitter", 1, true) or clsLow:find("balancer", 1, true)) then
+                                AddSplitterOrBalancerChevrons(outer, MapUI.GhostPreviewCanvas, offBx, offBy, pxW, pxH, fYaw, clsLow, 57)
+                            elseif clsLow:find("underground", 1, true) then
+                                if not skipBeltOutline then
+                                    AddMiniChevronAt(outer, MapUI.GhostPreviewCanvas, offBx, offBy, math.min(pxW, pxH) * 0.30, 2.2, fYaw, COLORS.GhostBorderOk, 57)
+                                end
+                                if item.pairDx and item.pairDy then
+                                    local rpdx = item.pairDx * cosA - item.pairDy * sinA
+                                    local rpdy = item.pairDx * sinA + item.pairDy * cosA
+                                    local pBx = offBx + rpdx * BASE_PX_PER_CM
+                                    local pBy = offBy + rpdy * BASE_PX_PER_CM
+                                    CreateMachineVisualWidget(MapUI.Window, pc, outer, MapUI.GhostPreviewCanvas, pBx, pBy, pxW, pxH, fYaw, itemCat, item.sprite, true, true, 55, false, nil, skipBeltOutline)
+                                    if not skipBeltOutline then
+                                        AddMiniChevronAt(outer, MapUI.GhostPreviewCanvas, pBx, pBy, math.min(pxW, pxH) * 0.30, 2.2, fYaw, COLORS.GhostBorderOk, 57)
+                                        RenderDashedLine(outer, MapUI.GhostPreviewCanvas, offBx, offBy, pBx, pBy, COLORS.GhostBorderOk, 2.6, 10.0, 6.0, 58)
+                                        local linkAng = math.deg(math.atan(pBy - offBy, pBx - offBx))
+                                        AddMiniChevronAt(outer, MapUI.GhostPreviewCanvas, (offBx + pBx) * 0.5, (offBy + pBy) * 0.5, 10.0, 2.4, linkAng, COLORS.GhostBorderOk, 59)
+                                    end
+                                end
+                            end
+                        end
+                        pTicks = pTicks + 1
+                        local isDone = (pIdx > totalP)
+                        if (isDone or (pTicks % 8) == 0) and Core.IsValidObj(MapUI.GhostPreviewInvBox) and MapUI.GhostPreviewInvBox.InvalidateLayoutAndVolatility then
+                            Perf.Prof.NoteEvent("InvalidatePreview")
+                            pcall(function() MapUI.GhostPreviewInvBox:InvalidateLayoutAndVolatility() end)
+                        end
+                        local sms = (os.clock() - tp0) * 1000.0
+                        pTotalMs = pTotalMs + sms
+                        if sms > pMaxMs then pMaxMs = sms end
+                        if (Perf.Prof.lastDtMs or 0) > pWorstDt then pWorstDt = Perf.Prof.lastDtMs end
+                        Perf.Prof.NoteEvent(string.format("GhostPrev(%d,%.1fms)", built, sms))
+                        if not isDone then
+                            ExecuteInGameThreadAfterFrames(1, pumpGhostPreview)
+                        else
+                            Perf.Prof.SetPump("ghostPreview", false)
+                            local _, prevW = Perf.Prof.GetCanvasCounts()
+                            if Core.DEBUG_DIAG then
+                                Core.Log(string.format("[StationMapProf] GhostPreviewDone items=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms prevW=%d",
+                                    totalP, pTicks, pTotalMs, pMaxMs, (os.clock() - pWall0) * 1000.0, pWorstDt, prevW))
+                            end
+                        end
                     end
+                    pumpGhostPreview()
                 end
-                pumpGhostPreview()
             end
         else
             showGhostPreview = false
@@ -3994,7 +4120,185 @@ function Perf.DrawSingleDeleteMark(outer, dm, compactDel)
     end
 end
 
+function Perf.RefreshNativeOverlay(onDone)
+    if not (Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable()) then return false end
+    if not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then return false end
+    local floor = CurrentFloors[SelectedFloorIdx]
+    if not floor then return false end
+
+    Perf.NativeOverlayGen = (Perf.NativeOverlayGen or 0) + 1
+    local myGen = Perf.NativeOverlayGen
+    local floorZ = floor.z or 0.0
+
+    local delItems = {}
+    for _, dm in pairs(PendingDeletes) do
+        if math.abs((dm.z or floorZ) - floorZ) <= 250.0 then
+            local rx, ry = GetRotatedCellDims(dm.cellsX or 1, dm.cellsY or 1, dm.yaw or 0)
+            delItems[#delItems + 1] = {
+                x = dm.x, y = dm.y, pairX = dm.pairX, pairY = dm.pairY,
+                w = rx * CELL_CM, h = ry * CELL_CM,
+            }
+        end
+    end
+
+    local ghostItems = {}
+    local ghostIconEntries = {}
+    for i = 1, #PendingGhosts do
+        local gp = PendingGhosts[i]
+        if gp and math.abs((gp.z or floorZ) - floorZ) <= 250.0 then
+            local rx, ry = GetRotatedCellDims(gp.cellsX or 1, gp.cellsY or 1, gp.yaw or 0)
+            local isConv = (gp.cat == "Conveyor")
+            ghostItems[#ghostItems + 1] = {
+                x = gp.x, y = gp.y, pairX = gp.pairX, pairY = gp.pairY,
+                w = rx * CELL_CM, h = ry * CELL_CM,
+                yaw = gp.yaw or 0.0,
+                isReplace = gp.isReplace == true,
+                isConveyor = isConv,
+            }
+            if (not isConv) and gp.sprite and Core.IsValidObj(gp.sprite.tex) and #ghostIconEntries < 300 then
+                local sp = gp.sprite
+                local fillW = math.max(6.0, rx * BASE_CELL_PX - 2.0)
+                local fillH = math.max(6.0, ry * BASE_CELL_PX - 2.0)
+                local iconDim = sp.fullTileTex and math.max(6.0, math.min(fillW, fillH)) or math.max(6.0, math.min(fillW * 0.82, fillH * 0.82))
+                local rot = (sp.directional and math.abs(gp.yaw or 0.0) > 0.1) and (gp.yaw or 0.0) or 0.0
+                ghostIconEntries[#ghostIconEntries + 1] = { x = gp.x, y = gp.y, dim = iconDim, tex = sp.tex, rot = rot }
+                if gp.pairX and gp.pairY and #ghostIconEntries < 300 then
+                    ghostIconEntries[#ghostIconEntries + 1] = { x = gp.pairX, y = gp.pairY, dim = iconDim, tex = sp.tex, rot = rot }
+                end
+            end
+        end
+    end
+
+    local selItems = {}
+    for i = 1, #RenderedMachines do
+        local rm = RenderedMachines[i]
+        if SelectedMachines[rm.addr] ~= nil then
+            local rx, ry = GetRotatedCellDims(rm.cellsX or 1, rm.cellsY or 1, rm.yaw or 0)
+            selItems[#selItems + 1] = {
+                x = rm.x, y = rm.y, pairX = rm.pairX, pairY = rm.pairY,
+                w = rx * CELL_CM, h = ry * CELL_CM,
+            }
+        end
+    end
+    for _, gp in pairs(SelectedGhosts) do
+        if math.abs((gp.z or floorZ) - floorZ) <= 250.0 then
+            local rx, ry = GetRotatedCellDims(gp.cellsX or 1, gp.cellsY or 1, gp.yaw or 0)
+            selItems[#selItems + 1] = {
+                x = gp.x, y = gp.y, pairX = gp.pairX, pairY = gp.pairY,
+                w = rx * CELL_CM, h = ry * CELL_CM,
+            }
+        end
+    end
+
+    local outer = Core.GetWidgetOuter(MapUI.Window)
+    local okStarted = Perf.Native.RenderOverlayAsync(MapUI.PC, delItems, ghostItems, selItems, CELL_CM,
+        function()
+            return (myGen ~= Perf.NativeOverlayGen) or (not IsMapOpen()) or (not MapUI) or (not Core.IsValidObj(MapUI.SelectionCanvas))
+        end,
+        function(tex, minX, minY, spanW, spanH, cppMs, impMs)
+            if myGen ~= Perf.NativeOverlayGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then return end
+            local function syncPooledGhostIcons(entries)
+                MapUI.NativeOverlayIconPool = MapUI.NativeOverlayIconPool or {}
+                local pool = MapUI.NativeOverlayIconPool
+                local n = entries and #entries or 0
+                for idx = 1, n do
+                    local e = entries[idx]
+                    local slotObj = pool[idx]
+                    if not (slotObj and Core.IsValidObj(slotObj.img) and Core.IsValidObj(slotObj.sl)) then
+                        local img = CreateRawFast(PATHS.ImageClass, outer)
+                        if Core.IsValidObj(img) then
+                            pcall(function() img:SetVisibility(3) end)
+                            local sl = MapUI.SelectionCanvas:AddChildToCanvas(img)
+                            slotObj = { img = img, sl = sl }
+                            pool[idx] = slotObj
+                        end
+                    end
+                    if slotObj and Core.IsValidObj(slotObj.img) and Core.IsValidObj(slotObj.sl) then
+                        local bx, by = WorldToBaseCanvas(e.x, e.y)
+                        pcall(function()
+                            slotObj.img:SetBrushFromTexture(e.tex, false)
+                            slotObj.img:SetRenderOpacity(0.78)
+                            if slotObj.img.SetRenderTransformAngle then
+                                slotObj.img:SetRenderTransformPivot(ALIGN_CENTER)
+                                slotObj.img:SetRenderTransformAngle(e.rot or 0.0)
+                            end
+                            slotObj.img:SetVisibility(3)
+                            SetCanvasSlot(slotObj.sl, bx, by, e.dim, e.dim, 0.5, 0.5, 12)
+                        end)
+                    end
+                end
+                for idx = n + 1, #pool do
+                    local slotObj = pool[idx]
+                    if slotObj and Core.IsValidObj(slotObj.img) then
+                        pcall(function() slotObj.img:SetVisibility(1) end)
+                    end
+                end
+            end
+
+            if not Core.IsValidObj(tex) then
+                if Core.IsValidObj(MapUI.NativeOverlayImg) then
+                    pcall(function()
+                        if MapUI.NativeOverlayImg.SetBrushResourceObject then MapUI.NativeOverlayImg:SetBrushResourceObject(nil) end
+                        MapUI.NativeOverlayImg:SetVisibility(1)
+                    end)
+                end
+                MapUI.NativeOverlayTex = nil
+                syncPooledGhostIcons(nil)
+                Perf.InvalidateSelectionCache()
+                if type(onDone) == "function" then onDone() end
+                return
+            end
+
+            if not Core.IsValidObj(MapUI.NativeOverlayImg) then
+                if MapUI.NativeOverlayImg and Core.IsValidObj(MapUI.NativeOverlayImg) then
+                    pcall(function()
+                        if MapUI.NativeOverlayImg.SetBrushResourceObject then
+                            MapUI.NativeOverlayImg:SetBrushResourceObject(nil)
+                        end
+                    end)
+                end
+                MapUI.NativeOverlayImg = nil
+                MapUI.NativeOverlaySlot = nil
+                MapUI.NativeOverlayTex = nil
+                MapUI.NativeOverlayIconPool = nil
+                ClearCanvasChildren(MapUI.SelectionCanvas)
+                local img = CreateRawFast(PATHS.ImageClass, outer)
+                if Core.IsValidObj(img) then
+                    pcall(function() img:SetVisibility(3) end)
+                    local sl = MapUI.SelectionCanvas:AddChildToCanvas(img)
+                    MapUI.NativeOverlayImg = img
+                    MapUI.NativeOverlaySlot = sl
+                end
+            end
+            if Core.IsValidObj(MapUI.NativeOverlayImg) and Core.IsValidObj(MapUI.NativeOverlaySlot) then
+                local bx, by = WorldToBaseCanvas(minX, minY)
+                local bw, bh = spanW * BASE_PX_PER_CM, spanH * BASE_PX_PER_CM
+                pcall(function()
+                    if MapUI.NativeOverlayImg.SetBrushResourceObject then
+                        MapUI.NativeOverlayImg:SetBrushResourceObject(tex)
+                    end
+                    MapUI.NativeOverlayImg:SetVisibility(3)
+                    SetCanvasSlot(MapUI.NativeOverlaySlot, bx, by, bw, bh, 0.0, 0.0, 10)
+                end)
+                MapUI.NativeOverlayTex = tex
+            end
+            syncPooledGhostIcons(ghostIconEntries)
+            Perf.InvalidateSelectionCache()
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapNative] Overlay C++=%.1fms import=%.1fms dels=%d ghosts=%d icons=%d sel=%d %s",
+                    cppMs or 0.0, impMs or 0.0, #delItems, #ghostItems, #ghostIconEntries, #selItems, Perf.Prof.GetFpsStr()))
+            end
+            if type(onDone) == "function" then onDone() end
+        end
+    )
+    return okStarted
+end
+
 function Perf.RemoveGhostWidgets(idSet)
+    if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+        Perf.RefreshNativeOverlay()
+        return
+    end
     if not Perf.GhostWidgetsById or not idSet then return end
     for gid, _ in pairs(idSet) do
         local wList = Perf.GhostWidgetsById[gid]
@@ -4009,6 +4313,10 @@ function Perf.RemoveGhostWidgets(idSet)
 end
 
 function Perf.RemoveDeleteWidgets(addrSet)
+    if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+        Perf.RefreshNativeOverlay()
+        return
+    end
     if not Perf.DeleteWidgetsByAddr or not addrSet then return end
     for addr, _ in pairs(addrSet) do
         local wList = Perf.DeleteWidgetsByAddr[addr]
@@ -4023,6 +4331,10 @@ function Perf.RemoveDeleteWidgets(addrSet)
 end
 
 function Perf.AddDeleteWidgets(newDeletes)
+    if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+        Perf.RefreshNativeOverlay()
+        return
+    end
     if not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) or not newDeletes or #newDeletes == 0 then return end
     local floor = CurrentFloors[SelectedFloorIdx]
     if not floor then return end
@@ -4066,14 +4378,20 @@ function Perf.AddDeleteWidgets(newDeletes)
         else
             Perf.Prof.SetPump("addDeletes", false)
             local selW = select(1, Perf.Prof.GetCanvasCounts())
-            Core.Log(string.format("[StationMapProf] AddDeletesDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d compact=%s",
-                totalD, dTicks, dTotalMs, dMaxMs, (os.clock() - dWall0) * 1000.0, dWorstDt, selW, tostring(compactDel)))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] AddDeletesDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d compact=%s",
+                    totalD, dTicks, dTotalMs, dMaxMs, (os.clock() - dWall0) * 1000.0, dWorstDt, selW, tostring(compactDel)))
+            end
         end
     end
     pumpAddDel()
 end
 
 local function AppendGhostsToSelectionCanvas(newGhosts, onDone)
+    if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+        Perf.RefreshNativeOverlay(onDone)
+        return
+    end
     if not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) or not newGhosts or #newGhosts == 0 then
         if type(onDone) == "function" then onDone() end
         return
@@ -4127,8 +4445,10 @@ local function AppendGhostsToSelectionCanvas(newGhosts, onDone)
         else
             Perf.Prof.SetPump("appendGhosts", false)
             local selW = select(1, Perf.Prof.GetCanvasCounts())
-            Core.Log(string.format("[StationMapProf] AppendGhostsDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d compact=%s",
-                totalG, gTicks, gTotalMs, gMaxMs, (os.clock() - gWall0) * 1000.0, gWorstDt, selW, tostring(compactGhosts)))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] AppendGhostsDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d compact=%s",
+                    totalG, gTicks, gTotalMs, gMaxMs, (os.clock() - gWall0) * 1000.0, gWorstDt, selW, tostring(compactGhosts)))
+            end
             if type(onDone) == "function" then
                 onDone()
             end
@@ -4138,7 +4458,13 @@ local function AppendGhostsToSelectionCanvas(newGhosts, onDone)
 end
 
 local function RefreshSelectionLayer(selectionOnly)
-    if not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then return end
+    if not MapUI or not IsMapOpen() or not Core.IsValidObj(MapUI.SelectionCanvas) then return end
+    if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+        Perf.RefreshNativeOverlay()
+        if not selectionOnly then UpdateActionBar() end
+        UpdateStatusBanner()
+        return
+    end
     local floor = CurrentFloors[SelectedFloorIdx]
     if not floor then return end
     local outer = Core.GetWidgetOuter(MapUI.Window)
@@ -4224,8 +4550,10 @@ local function RefreshSelectionLayer(selectionOnly)
                 Perf.Prof.SetPump("selOnly", false)
                 if #selList > 5 or sTotalMs >= 2.0 then
                     local selW = select(1, Perf.Prof.GetCanvasCounts())
-                    Core.Log(string.format("[StationMapProf] SelOnlyDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d",
-                        #selList, sTicks, sTotalMs, sMaxMs, (os.clock() - sWall0) * 1000.0, sWorstDt, selW))
+                    if Core.DEBUG_DIAG then
+                        Core.Log(string.format("[StationMapProf] SelOnlyDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d",
+                            #selList, sTicks, sTotalMs, sMaxMs, (os.clock() - sWall0) * 1000.0, sWorstDt, selW))
+                    end
                 end
             end
         end
@@ -4244,6 +4572,16 @@ local function RefreshSelectionLayer(selectionOnly)
     Perf.SelHighlightWidgets = {}
     Perf.GhostWidgetsById = {}
     Perf.DeleteWidgetsByAddr = {}
+    if MapUI.NativeOverlayImg and Core.IsValidObj(MapUI.NativeOverlayImg) then
+        pcall(function()
+            if MapUI.NativeOverlayImg.SetBrushResourceObject then
+                MapUI.NativeOverlayImg:SetBrushResourceObject(nil)
+            end
+        end)
+    end
+    MapUI.NativeOverlayImg = nil
+    MapUI.NativeOverlaySlot = nil
+    MapUI.NativeOverlayTex = nil
     ClearCanvasChildren(MapUI.SelectionCanvas)
 
     local delList = {}
@@ -4332,8 +4670,44 @@ RefreshStationMapCanvas = function(machinesOnly)
                 end
             end)
         end
+        if MapUI.NativeFloorImg and Core.IsValidObj(MapUI.NativeFloorImg) then
+            pcall(function()
+                if MapUI.NativeFloorImg.SetBrushResourceObject then
+                    MapUI.NativeFloorImg:SetBrushResourceObject(nil)
+                end
+            end)
+        end
+        if MapUI.NativeFloorImgs then
+            for i = 1, #MapUI.NativeFloorImgs do
+                local img = MapUI.NativeFloorImgs[i]
+                if Core.IsValidObj(img) and img.SetBrushResourceObject then
+                    pcall(function() img:SetBrushResourceObject(nil) end)
+                end
+            end
+        end
+        MapUI.NativeFloorImgs = nil
+        MapUI.NativeFloorTexList = nil
+        if MapUI.NativeBeltsImg and Core.IsValidObj(MapUI.NativeBeltsImg) then
+            pcall(function()
+                if MapUI.NativeBeltsImg.SetBrushResourceObject then
+                    MapUI.NativeBeltsImg:SetBrushResourceObject(nil)
+                end
+                MapUI.NativeBeltsImg:SetVisibility(1)
+                if MapUI.NativeBeltsImg.RemoveFromParent then
+                    MapUI.NativeBeltsImg:RemoveFromParent()
+                end
+            end)
+            if Core.IsValidObj(MapUI.MachineInvBox) and MapUI.MachineInvBox.InvalidateLayoutAndVolatility then
+                pcall(function() MapUI.MachineInvBox:InvalidateLayoutAndVolatility() end)
+            end
+        end
         MapUI.GridTileImg = nil
         MapUI.GridTileRT = nil
+        MapUI.NativeFloorImg = nil
+        MapUI.NativeFloorTex = nil
+        MapUI.NativeBeltsImg = nil
+        MapUI.NativeBeltsSlot = nil
+        MapUI.NativeBeltsTex = nil
         ClearCanvasChildren(MapUI.MapCanvas)
         RenderedGridLines = {}
         LastGridTier = nil
@@ -4358,6 +4732,16 @@ RefreshStationMapCanvas = function(machinesOnly)
         Perf.DestroyActiveRT()
         ClearCanvasChildren(mCanvas)
     end
+    if MapUI.NativeOverlayImg and Core.IsValidObj(MapUI.NativeOverlayImg) then
+        pcall(function()
+            if MapUI.NativeOverlayImg.SetBrushResourceObject then
+                MapUI.NativeOverlayImg:SetBrushResourceObject(nil)
+            end
+        end)
+    end
+    MapUI.NativeOverlayImg = nil
+    MapUI.NativeOverlaySlot = nil
+    MapUI.NativeOverlayTex = nil
     ClearCanvasChildren(MapUI.SelectionCanvas)
     ClearCanvasChildren(MapUI.IconCanvas)
     RenderedMachines = {}
@@ -4503,8 +4887,8 @@ RefreshStationMapCanvas = function(machinesOnly)
         end
 
         local tGrid0 = os.clock()
-        local tiledGridOk = false
-        if useRT and Perf.RT and Perf.RT.GetOrCreateGridTileRT then
+        local tiledGridOk = (Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable()) == true
+        if (not tiledGridOk) and useRT and Perf.RT and Perf.RT.GetOrCreateGridTileRT then
             local screenCellPx = CELL_CM * ViewTransform.scale
             local initTier = (screenCellPx >= 10.0) and 1 or ((screenCellPx >= 3.8) and 2 or 3)
             local gridRT = Perf.RT.GetOrCreateGridTileRT(pc, initTier, BASE_CELL_PX, COLORS)
@@ -4517,15 +4901,14 @@ RefreshStationMapCanvas = function(machinesOnly)
                             gridImg:SetBrushResourceObject(gridRT)
                         end
                         local tileDim = BASE_CELL_PX * 8.0
-                        if gridImg.SetBrushSize then
-                            gridImg:SetBrushSize({ X = tileDim, Y = tileDim })
-                        elseif gridImg.SetDesiredSizeOverride then
-                            gridImg:SetDesiredSizeOverride({ X = tileDim, Y = tileDim })
+                        if type(gridImg.SetDesiredSizeOverride) == "function" then
+                            pcall(function() gridImg:SetDesiredSizeOverride({ X = tileDim, Y = tileDim }) end)
                         end
                         local br = gridImg.Brush
                         if not br then return false end
+                        pcall(function() br.ImageSize = { X = tileDim, Y = tileDim } end)
                         pcall(function() br.Tiling = 2 end) -- ESlateBrushTileType::Both
-                        if gridImg.SetBrush then
+                        if type(gridImg.SetBrush) == "function" then
                             pcall(function() gridImg:SetBrush(br) end)
                         end
                         local gs = MapUI.MapCanvas:AddChildToCanvas(gridImg)
@@ -4544,7 +4927,9 @@ RefreshStationMapCanvas = function(machinesOnly)
                         LastGridZoomRatio = ViewTransform.scale / BASE_PX_PER_CM
                         tiledGridOk = true
                     else
-                        Core.Log(string.format("[StationMapProf] TiledGrid fallback ok=%s res=%s", tostring(okSetup), tostring(setupRes)))
+                        if Core.DEBUG_DIAG then
+                            Core.Log(string.format("[StationMapProf] TiledGrid fallback ok=%s res=%s", tostring(okSetup), tostring(setupRes)))
+                        end
                         pcall(function() gridImg:RemoveFromParent() end)
                     end
                 end
@@ -4577,7 +4962,46 @@ RefreshStationMapCanvas = function(machinesOnly)
         local tRects0 = os.clock()
         local deferredFloorRects = {}
         local fRectIdx = 1
-        if floorGeom then
+        local nativeFloorStarted = false
+        if floorGeom and Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+            local myFloorGen = myCanvasGen
+            MapUI.NativeFloorImgs = {}
+            MapUI.NativeFloorTexList = {}
+            nativeFloorStarted = Perf.Native.RenderFloorBaseTiledAsync(pc, floorGeom, ViewTransform.gridOriginX, ViewTransform.gridOriginY, CELL_CM, ViewTransform.cx, ViewTransform.cy,
+                function()
+                    return (myFloorGen ~= CanvasRenderGen) or (not IsMapOpen()) or (not MapUI) or (not Core.IsValidObj(MapUI.MapCanvas))
+                end,
+                function(tex, minX, minY, worldW, worldH, cppMs, impMs, isLast)
+                    if myFloorGen ~= CanvasRenderGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.MapCanvas) then return end
+                    if Core.IsValidObj(tex) then
+                        local img = CreateRawFast(PATHS.ImageClass, outer)
+                        if Core.IsValidObj(img) then
+                            local bx, by = WorldToBaseCanvas(minX, minY)
+                            local bw, bh = worldW * BASE_PX_PER_CM, worldH * BASE_PX_PER_CM
+                            pcall(function()
+                                img:SetVisibility(3)
+                                if img.SetBrushResourceObject then img:SetBrushResourceObject(tex) end
+                            end)
+                            local sl = MapUI.MapCanvas:AddChildToCanvas(img)
+                            SetCanvasSlot(sl, bx, by, bw, bh, 0.0, 0.0, 2)
+                            MapUI.NativeFloorImgs = MapUI.NativeFloorImgs or {}
+                            MapUI.NativeFloorTexList = MapUI.NativeFloorTexList or {}
+                            MapUI.NativeFloorImgs[#MapUI.NativeFloorImgs + 1] = img
+                            MapUI.NativeFloorTexList[#MapUI.NativeFloorTexList + 1] = tex
+                            if (isLast or (#MapUI.NativeFloorImgs % 4) == 0) and Core.IsValidObj(MapUI.MapInvBox) and MapUI.MapInvBox.InvalidateLayoutAndVolatility then
+                                pcall(function() MapUI.MapInvBox:InvalidateLayoutAndVolatility() end)
+                            end
+                        end
+                    end
+                end
+            )
+            Perf.NativeFloorBaseActive = nativeFloorStarted
+        else
+            Perf.NativeFloorBaseActive = false
+        end
+        if nativeFloorStarted then
+            -- C++ worker thread renders ALL floor rects, open pads, AND smooth anti-aliased walls in 1 UImage!
+        elseif floorGeom then
             local frList = floorGeom.floorRects
             local syncLimit = math.min(#frList, 6)
             for i = 1, syncLimit do
@@ -4769,7 +5193,10 @@ RefreshStationMapCanvas = function(machinesOnly)
                 end
             end
             local tWAdd0 = os.clock()
-            if rtGeom and rtGeom.walls and #rtGeom.walls > 0 then
+            if Perf.NativeFloorBaseActive then
+                -- Smooth anti-aliased walls are already rendered by the C++ FloorBase UImage;
+                -- skipping rtFloor.AddWall avoids allocating ~120 empty wall-only RT tiles!
+            elseif rtGeom and rtGeom.walls and #rtGeom.walls > 0 then
                 for i = 1, #rtGeom.walls do
                     local w = rtGeom.walls[i]
                     rtFloor.AddWall(w.cx, w.cy, math.max(12.0, w.w), math.max(12.0, w.h), deferWallDirty, w.angleDeg)
@@ -4829,6 +5256,73 @@ RefreshStationMapCanvas = function(machinesOnly)
             local seenUndergroundPairs = {}
             local ugLinkByKey = {}
             local ugKeysByAddr = {}
+            local useNativeBelts = (Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable()) == true
+            local nativeBeltsByAddr = {}
+            local nativeLinksByKey = {}
+            local nativePortsByAddr = {}
+            local nativeBeltsDirty = false
+            local nativeBeltsGen = 0
+            local function flushNativeBelts()
+                if not useNativeBelts or not nativeBeltsDirty or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.MapCanvas) then return end
+                nativeBeltsDirty = false
+                nativeBeltsGen = nativeBeltsGen + 1
+                local myBGen = nativeBeltsGen
+                local bList, lList, pList = {}, {}, {}
+                for _, b in pairs(nativeBeltsByAddr) do bList[#bList + 1] = b end
+                for _, lk in pairs(nativeLinksByKey) do lList[#lList + 1] = lk end
+                for _, pl in pairs(nativePortsByAddr) do
+                    for i = 1, #pl do pList[#pList + 1] = pl[i] end
+                end
+                Perf.Native.RenderBeltsAsync(pc, bList, lList, pList, CELL_CM,
+                    function()
+                        return (myBGen ~= nativeBeltsGen) or (Perf.ActiveRT ~= rtFloor) or (not IsMapOpen()) or (not MapUI) or (not Core.IsValidObj(MapUI.MapCanvas))
+                    end,
+                    function(tex, minX, minY, spanW, spanH, cppMs, impMs)
+                        if myBGen ~= nativeBeltsGen or Perf.ActiveRT ~= rtFloor or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.MapCanvas) then return end
+                        if not Core.IsValidObj(tex) then
+                            if Core.IsValidObj(MapUI.NativeBeltsImg) then
+                                pcall(function()
+                                    if MapUI.NativeBeltsImg.SetBrushResourceObject then MapUI.NativeBeltsImg:SetBrushResourceObject(nil) end
+                                    MapUI.NativeBeltsImg:SetVisibility(1)
+                                end)
+                                if Core.IsValidObj(MapUI.MachineInvBox) and MapUI.MachineInvBox.InvalidateLayoutAndVolatility then
+                                    pcall(function() MapUI.MachineInvBox:InvalidateLayoutAndVolatility() end)
+                                end
+                            end
+                            MapUI.NativeBeltsTex = nil
+                            return
+                        end
+                        if not Core.IsValidObj(MapUI.NativeBeltsImg) then
+                            local img = CreateRawFast(PATHS.ImageClass, outer)
+                            if Core.IsValidObj(img) then
+                                pcall(function() img:SetVisibility(3) end)
+                                -- Place on MachineCanvas at Z=50 so Item Ports & Underground Links render ABOVE machine sprites!
+                                local beltParent = Core.IsValidObj(MapUI.MachineCanvas) and MapUI.MachineCanvas or MapUI.MapCanvas
+                                local sl = beltParent:AddChildToCanvas(img)
+                                MapUI.NativeBeltsImg = img
+                                MapUI.NativeBeltsSlot = sl
+                            end
+                        end
+                        if Core.IsValidObj(MapUI.NativeBeltsImg) and Core.IsValidObj(MapUI.NativeBeltsSlot) then
+                            local bx, by = WorldToBaseCanvas(minX, minY)
+                            local bw, bh = spanW * BASE_PX_PER_CM, spanH * BASE_PX_PER_CM
+                            pcall(function()
+                                if MapUI.NativeBeltsImg.SetBrushResourceObject then MapUI.NativeBeltsImg:SetBrushResourceObject(tex) end
+                                MapUI.NativeBeltsImg:SetVisibility(3)
+                                SetCanvasSlot(MapUI.NativeBeltsSlot, bx, by, bw, bh, 0.0, 0.0, 50)
+                            end)
+                            MapUI.NativeBeltsTex = tex
+                            if Core.IsValidObj(MapUI.MachineInvBox) and MapUI.MachineInvBox.InvalidateLayoutAndVolatility then
+                                pcall(function() MapUI.MachineInvBox:InvalidateLayoutAndVolatility() end)
+                            end
+                            if Core.DEBUG_DIAG then
+                                Core.Log(string.format("[StationMapNative] Belts+Links+Ports C++=%.1fms import=%.1fms belts=%d links=%d ports=%d %s",
+                                    cppMs or 0.0, impMs or 0.0, #bList, #lList, #pList, Perf.Prof.GetFpsStr()))
+                            end
+                        end
+                    end
+                )
+            end
             local portHalfCm = 32.0
             local nextPortId = 0
             local rtPumpRunning = false
@@ -4841,10 +5335,18 @@ RefreshStationMapCanvas = function(machinesOnly)
 
             local function removeMachineRT(mAddr)
                 rtFloor.RemoveMachine(mAddr)
+                if useNativeBelts then
+                    if nativeBeltsByAddr[mAddr] then nativeBeltsByAddr[mAddr] = nil; nativeBeltsDirty = true end
+                    if nativePortsByAddr[mAddr] then nativePortsByAddr[mAddr] = nil; nativeBeltsDirty = true end
+                end
                 local pKeys = ugKeysByAddr[mAddr]
                 if pKeys then
                     for _, pk in ipairs(pKeys) do
-                        rtFloor.RemoveUndergroundLink(pk, ugLinkByKey[pk])
+                        if useNativeBelts then
+                            if nativeLinksByKey[pk] then nativeLinksByKey[pk] = nil; nativeBeltsDirty = true end
+                        else
+                            rtFloor.RemoveUndergroundLink(pk, ugLinkByKey[pk])
+                        end
                         ugLinkByKey[pk] = nil
                         seenUndergroundPairs[pk] = nil
                     end
@@ -4988,7 +5490,12 @@ RefreshStationMapCanvas = function(machinesOnly)
                             ugKeysByAddr[uInfo.pairAddr] = ugKeysByAddr[uInfo.pairAddr] or {}
                             table.insert(ugKeysByAddr[uInfo.pairAddr], pKey)
                         end
-                        rtFloor.AddUndergroundLink(pKey, linkEntry, deferDirty)
+                        if useNativeBelts then
+                            nativeLinksByKey[pKey] = { x1 = x1, y1 = y1, x2 = x2, y2 = y2, tier = (sprite and sprite.tier) or 1 }
+                            nativeBeltsDirty = true
+                        else
+                            rtFloor.AddUndergroundLink(pKey, linkEntry, deferDirty)
+                        end
                     end
                     if not (uInfo.pairAddr and presentAddrs[uInfo.pairAddr]) then
                         drawExitPair = true
@@ -5021,7 +5528,11 @@ RefreshStationMapCanvas = function(machinesOnly)
                             seenMachinePorts[cellKey] = existing
                             RenderedPorts[#RenderedPorts + 1] = existing
                             Perf.InsertPort(existing)
-                            portList[#portList + 1] = { x = p.px, y = p.py }
+                            portList[#portList + 1] = {
+                                x = p.px, y = p.py,
+                                isVert = p.isVert == true,
+                                enabled = (p.enabled ~= false),
+                            }
                         else
                             if p.isInput then existing.isInput = true end
                             if p.isOutput then existing.isOutput = true end
@@ -5043,7 +5554,24 @@ RefreshStationMapCanvas = function(machinesOnly)
                     pairX = recEntry.pairX,
                     pairY = recEntry.pairY,
                 }
-                rtFloor.UpsertMachine(mAddr, drawEntry, portList, deferDirty, inPlaceAdditive)
+                if useNativeBelts then
+                    if cat == "Conveyor" then
+                        nativeBeltsByAddr[mAddr] = {
+                            x = mwx, y = mwy,
+                            w = rx * CELL_CM, h = ry * CELL_CM,
+                            yaw = myaw,
+                            tier = (sprite and sprite.tier) or 1,
+                        }
+                        nativeBeltsDirty = true
+                        if inPlaceAdditive then flushNativeBelts() end
+                        return
+                    end
+                    -- Render crisp 42.67 px/cell thin green/red border-bar ports directly in RT Phase 6 above machines
+                    rtFloor.UpsertMachine(mAddr, drawEntry, portList, deferDirty, inPlaceAdditive)
+                    if inPlaceAdditive and nativeBeltsDirty then flushNativeBelts() end
+                else
+                    rtFloor.UpsertMachine(mAddr, drawEntry, portList, deferDirty, inPlaceAdditive)
+                end
             end
 
             local function logRTFloorDone()
@@ -5099,9 +5627,14 @@ RefreshStationMapCanvas = function(machinesOnly)
                         end
                     end
                     Perf.Prof.NoteEvent(string.format("RT_Idx(%d,%.1fms)", indexed, (os.clock() - tIdx0) * 1000.0))
-                    if idxCursor > #toIndexQueue and not rtWallsFlushed then
-                        rtWallsFlushed = true
-                        rtFloor.MarkAllTilesDirtySorted(ViewTransform.cx, ViewTransform.cy)
+                    if idxCursor > #toIndexQueue then
+                        if not rtWallsFlushed then
+                            rtWallsFlushed = true
+                            rtFloor.MarkAllTilesDirtySorted(ViewTransform.cx, ViewTransform.cy)
+                        end
+                        if useNativeBelts and nativeBeltsDirty then
+                            flushNativeBelts()
+                        end
                     end
                     rtDrawCount = rtDrawCount + 1
                     ExecuteInGameThreadAfterFrames(1, pumpRT)
@@ -5156,7 +5689,7 @@ RefreshStationMapCanvas = function(machinesOnly)
                 local allMachines = StationData.GetAllStationMachines(CurrentStation, curFl.platforms, CurrentWalkFrame) or {}
 
                 -- Fast O(N) address-only diff: stationary machines never move, so we reuse knownByAddr
-                -- and skip machines already known on other floors — ONLY calling GetMachineLocalPosAndYaw
+                -- and skip machines already known on other floors â€” ONLY calling GetMachineLocalPosAndYaw
                 -- on genuinely NEW machines! (Turns a 1,892-machine multi-second scan into <2ms!)
                 local otherFloorAddrs = {}
                 for fIdx, fl in ipairs(CurrentFloors) do
@@ -5222,6 +5755,9 @@ RefreshStationMapCanvas = function(machinesOnly)
                         RefreshDynamicOverlay()
                     end
                     if removedCount > 0 or addedCount > 0 then
+                        if useNativeBelts and addedCount == 0 and nativeBeltsDirty then
+                            flushNativeBelts()
+                        end
                         startRTPump()
                         if RevalidatePendingChanges then
                             RevalidatePendingChanges(false)
@@ -5982,10 +6518,12 @@ RefreshStationMapCanvas = function(machinesOnly)
     RefreshSelectionLayer()
     ApplyViewTransform()
     RefreshDynamicOverlay()
-    Core.Log(string.format("[StationMapProf] RefreshCanvasDone total=%.1fms preRT=%.1fms(grid=%.1fms tiled=%s geom=%.1fms rects=%.1fms) addWalls=%.1fms machinesOnly=%s floor=%d walls=%d mach=%d %s",
-        (os.clock() - tRC0) * 1000.0, rcTimings.preRT or 0.0, rcTimings.grid or 0.0, tostring(rcTimings.tiledGrid), rcTimings.geom or 0.0, rcTimings.rects or 0.0,
-        rcTimings.addWalls or 0.0, tostring(machinesOnly == true), SelectedFloorIdx,
-        (floor and floor.walls and #floor.walls) or 0, (floor and floor.machines and #floor.machines) or 0, Perf.Prof.GetFpsStr()))
+    if Core.DEBUG_DIAG then
+        Core.Log(string.format("[StationMapProf] RefreshCanvasDone total=%.1fms preRT=%.1fms(grid=%.1fms tiled=%s geom=%.1fms rects=%.1fms) addWalls=%.1fms machinesOnly=%s floor=%d walls=%d mach=%d %s",
+            (os.clock() - tRC0) * 1000.0, rcTimings.preRT or 0.0, rcTimings.grid or 0.0, tostring(rcTimings.tiledGrid), rcTimings.geom or 0.0, rcTimings.rects or 0.0,
+            rcTimings.addWalls or 0.0, tostring(machinesOnly == true), SelectedFloorIdx,
+            (floor and floor.walls and #floor.walls) or 0, (floor and floor.machines and #floor.machines) or 0, Perf.Prof.GetFpsStr()))
+    end
 end
 
 --------------------------------------------------------------------------------
@@ -6296,8 +6834,10 @@ local function CopySelectedMachines()
         RefreshDynamicOverlay()
         local wallMs = (os.clock() - tCopy0) * 1000.0
         Perf.Prof.NoteEvent(string.format("Copy(%d,%.1fms)", #Clipboard, luaTotalMs))
-        Core.Log(string.format("[StationMapProf] Copy count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms %s",
-            #Clipboard, slices, luaTotalMs, maxSliceMs, wallMs, Perf.Prof.GetFpsStr()))
+        if Core.DEBUG_DIAG then
+            Core.Log(string.format("[StationMapProf] Copy count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms %s",
+                #Clipboard, slices, luaTotalMs, maxSliceMs, wallMs, Perf.Prof.GetFpsStr()))
+        end
     end
 
     if totalList <= 20 then
@@ -6392,12 +6932,10 @@ local function CommitPendingGhosts()
     end
 
     ApplyInProgress = true
-    local buildQueue = PendingGhosts
-    PendingGhosts = {}
-    PendingDeletes = {}
+    local buildQueue = {}
+    for i = 1, #PendingGhosts do buildQueue[i] = PendingGhosts[i] end
     SelectedGhosts = {}
     UpdateActionBar()
-    RefreshSelectionLayer()
 
     local totalBuilds = #buildQueue
     local totalDeletes = #delList
@@ -6412,20 +6950,47 @@ local function CommitPendingGhosts()
     local builtWithConfig = {}
     local lastErr = nil
     local OPS_PER_FRAME = 4
+    local lastLiveSyncClock = os.clock()
+    local liveVisualDirty = false
+
+    local function syncLiveProgressVisuals(forceNow)
+        if not liveVisualDirty and not forceNow then return end
+        local now = os.clock()
+        if (not forceNow) and (now - lastLiveSyncClock) < 0.14 then return end
+        lastLiveSyncClock = now
+        liveVisualDirty = false
+        -- Rebuild PendingGhosts to contain only un-applied + failed ghosts so completed ghosts vanish live!
+        local stillPending = {}
+        for i = 1, #remaining do stillPending[#stillPending + 1] = remaining[i] end
+        for i = qIdx, totalBuilds do stillPending[#stillPending + 1] = buildQueue[i] end
+        PendingGhosts = stillPending
+        if IsMapOpen() then
+            RefreshSelectionLayer()
+            if type(SyncFloorMachinesIncremental) == "function" then
+                SyncFloorMachinesIncremental()
+            end
+        end
+    end
 
     Core.Log(string.format("[StationMap] ApplyChanges starting incrementally (%d delete(s), %d build(s))", totalDeletes, totalBuilds))
-    UpdateStatusBanner(string.format("Applying changes: 0 / %d...", totalCount))
+    if IsMapOpen() then
+        UpdateStatusBanner(string.format("Applying changes: 0 / %d...", totalCount))
+    end
 
     local function finishApply()
         ApplyInProgress = false
+        PendingGhosts = {}
         for _, rem in ipairs(remaining) do
             table.insert(PendingGhosts, rem)
         end
+        PendingDeletes = {}
         for _, remD in ipairs(remainingDeletes) do
             PendingDeletes[remD.addr] = remD
         end
-        UpdateActionBar()
-        RefreshSelectionLayer()
+        if IsMapOpen() then
+            UpdateActionBar(true)
+            RefreshSelectionLayer()
+        end
 
         if builtCount > 0 or deletedCount > 0 then
             local parts = {}
@@ -6613,26 +7178,40 @@ local function CommitPendingGhosts()
         if dIdx <= totalDeletes then
             while dIdx <= totalDeletes and doneThisFrame < OPS_PER_FRAME do
                 local dm = delList[dIdx]
-                local ok, err = IssueRemoteDisassembleMachine(curPC, dm.machine)
-                if ok then
+                if not Core.IsValidObj(dm.machine) then
                     deletedCount = deletedCount + 1
-                    table.insert(disassembledMachines, dm.machine)
+                    PendingDeletes[dm.addr] = nil
+                    liveVisualDirty = true
                 else
-                    lastErr = err
-                    table.insert(remainingDeletes, dm)
+                    local ok, err = IssueRemoteDisassembleMachine(curPC, dm.machine)
+                    if ok then
+                        deletedCount = deletedCount + 1
+                        PendingDeletes[dm.addr] = nil
+                        liveVisualDirty = true
+                        table.insert(disassembledMachines, dm.machine)
+                    else
+                        lastErr = err
+                        table.insert(remainingDeletes, dm)
+                    end
                 end
                 dIdx = dIdx + 1
                 doneThisFrame = doneThisFrame + 1
             end
             if dIdx <= totalDeletes then
-                UpdateStatusBanner(string.format("Applying changes: %d / %d...", builtCount + deletedCount, totalCount))
+                if IsMapOpen() then
+                    UpdateStatusBanner(string.format("Applying changes: %d / %d...", builtCount + deletedCount, totalCount))
+                end
+                syncLiveProgressVisuals(false)
                 ExecuteInGameThreadAfterFrames(1, safePumpApplyBatch)
                 return
             elseif totalBuilds > 0 and not buildPhaseStarted then
                 -- Poll until disassembled machines actually vanish from the simulation (handles high-RTT MP),
                 -- with a 2.5s safety cap so builds always proceed.
                 buildPhaseStarted = true
-                UpdateStatusBanner(string.format("Applying changes: %d / %d...", builtCount + deletedCount, totalCount))
+                if IsMapOpen() then
+                    UpdateStatusBanner(string.format("Applying changes: %d / %d...", builtCount + deletedCount, totalCount))
+                end
+                syncLiveProgressVisuals(true)
                 local delDeadline = os.clock() + 2.5
                 local function waitForDisassembles()
                     local anyStillAlive = false
@@ -6651,6 +7230,7 @@ local function CommitPendingGhosts()
                         end
                     end
                     if not anyStillAlive or os.clock() >= delDeadline then
+                        syncLiveProgressVisuals(true)
                         safePumpApplyBatch()
                     else
                         ExecuteInGameThreadWithDelay(100, waitForDisassembles)
@@ -6669,6 +7249,7 @@ local function CommitPendingGhosts()
             local ok, err = IssueRemoteBuildMachine(curPC, CurrentStation, plat, pb, g.buildable, g.x, g.y, g.z, wx, wy, wz, g.yaw, g.recipe, g.machineConfig, true)
             if ok then
                 builtCount = builtCount + 1
+                liveVisualDirty = true
                 if g.machineConfig then
                     table.insert(builtWithConfig, {
                         floorIdx = g.floorIdx or SelectedFloorIdx,
@@ -6687,6 +7268,7 @@ local function CommitPendingGhosts()
 
         if qIdx <= totalBuilds then
             UpdateStatusBanner(string.format("Applying changes: %d / %d...", builtCount + deletedCount, totalCount))
+            syncLiveProgressVisuals(false)
             ExecuteInGameThreadAfterFrames(1, safePumpApplyBatch)
         else
             finishApply()
@@ -7011,13 +7593,20 @@ local function HandleMapLeftClick(mx, my, isShift)
             end
             local commitMs = (os.clock() - tCommit0) * 1000.0
             Perf.Prof.NoteEvent(string.format("CommitPaste(%d,%.1fms)", #staged, commitMs))
-            Core.Log(string.format("[StationMapProf] PasteCommit staged=%d skipped=%d replaced=%d totalPending=%d commit=%.1fms %s",
-                #staged, skippedBlocked, replacedGhostCount, #PendingGhosts, commitMs, Perf.Prof.GetFpsStr()))
-            AppendGhostsToSelectionCanvas(staged, function()
-                if IsMapOpen() and SelectedFloorIdx == pasteFloorIdx then
-                    RefreshSelectionLayer(true)
-                end
-            end)
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] PasteCommit staged=%d skipped=%d replaced=%d totalPending=%d commit=%.1fms %s",
+                    #staged, skippedBlocked, replacedGhostCount, #PendingGhosts, commitMs, Perf.Prof.GetFpsStr()))
+            end
+            if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+                Perf.RefreshNativeOverlay()
+                UpdateStatusBanner()
+            else
+                AppendGhostsToSelectionCanvas(staged, function()
+                    if IsMapOpen() and SelectedFloorIdx == pasteFloorIdx then
+                        RefreshSelectionLayer(true)
+                    end
+                end)
+            end
             ExecuteInGameThreadAfterFrames(1, function()
                 if IsMapOpen() then UpdateActionBar() end
             end)
@@ -7027,16 +7616,20 @@ local function HandleMapLeftClick(mx, my, isShift)
         end
 
         local pasteSetupMs = (os.clock() - tPasteClick0) * 1000.0
-        Core.Log(string.format("[StationMapProf] PasteClickStart clip=%d setup=%.1fms subPlats=%d subWalls=%d totalPending=%d %s",
-            totalC, pasteSetupMs, subPlats and #subPlats or 0, subWalls and #subWalls or 0, #PendingGhosts, Perf.Prof.GetFpsStr()))
+        if Core.DEBUG_DIAG then
+            Core.Log(string.format("[StationMapProf] PasteClickStart clip=%d setup=%.1fms subPlats=%d subWalls=%d totalPending=%d %s",
+                totalC, pasteSetupMs, subPlats and #subPlats or 0, subWalls and #subWalls or 0, #PendingGhosts, Perf.Prof.GetFpsStr()))
+        end
 
         if totalC <= 50 then
             local tVal0 = os.clock()
             for i = 1, totalC do
                 validateOnePasteItem(clipSnap[i])
             end
-            Core.Log(string.format("[StationMapProf] PasteValidateSync clip=%d took=%.1fms staged=%d skipped=%d %s",
-                totalC, (os.clock() - tVal0) * 1000.0, #staged, skippedBlocked, Perf.Prof.GetFpsStr()))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] PasteValidateSync clip=%d took=%.1fms staged=%d skipped=%d %s",
+                    totalC, (os.clock() - tVal0) * 1000.0, #staged, skippedBlocked, Perf.Prof.GetFpsStr()))
+            end
             commitStagedPaste()
         else
             local vSlices, vTotalMs, vMaxMs, vWorstDt = 0, 0.0, 0.0, 0.0
@@ -7065,8 +7658,10 @@ local function HandleMapLeftClick(mx, my, isShift)
                     ExecuteInGameThreadAfterFrames(1, pumpPasteValidate)
                 else
                     Perf.Prof.SetPump("pasteValidate", false)
-                    Core.Log(string.format("[StationMapProf] PasteValidateAsync clip=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms staged=%d skipped=%d",
-                        totalC, vSlices, vTotalMs, vMaxMs, (os.clock() - vWall0) * 1000.0, vWorstDt, #staged, skippedBlocked))
+                    if Core.DEBUG_DIAG then
+                        Core.Log(string.format("[StationMapProf] PasteValidateAsync clip=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms staged=%d skipped=%d",
+                            totalC, vSlices, vTotalMs, vMaxMs, (os.clock() - vWall0) * 1000.0, vWorstDt, #staged, skippedBlocked))
+                    end
                     commitStagedPaste()
                 end
             end
@@ -7109,9 +7704,10 @@ local function HandleMapLeftClick(mx, my, isShift)
     RefreshSelectionLayer(true)
 end
 
-local function FinishBoxSelect(x1, y1, x2, y2, isShift)
-    local wx1, wy1 = CanvasToWorld(math.min(x1, x2), math.min(y1, y2))
-    local wx2, wy2 = CanvasToWorld(math.max(x1, x2), math.max(y1, y2))
+local function FinishBoxSelect(wxStart, wyStart, x2, y2, isShift)
+    local wxEnd, wyEnd = CanvasToWorld(x2, y2)
+    local wx1, wx2 = math.min(wxStart, wxEnd), math.max(wxStart, wxEnd)
+    local wy1, wy2 = math.min(wyStart, wyEnd), math.max(wyStart, wyEnd)
     local floor = CurrentFloors[SelectedFloorIdx]
 
     local hadMachSel = (next(SelectedMachines) ~= nil)
@@ -7414,6 +8010,7 @@ local function EnsureInputPoll()
                 MouseState.lPanning = spaceDown
                 MouseState.lStartX = mx
                 MouseState.lStartY = my
+                MouseState.lStartWorldX, MouseState.lStartWorldY = CanvasToWorld(mx, my)
                 MouseState.lPanStartCx = ViewTransform.cx
                 MouseState.lPanStartCy = ViewTransform.cy
             else
@@ -7430,8 +8027,12 @@ local function EnsureInputPoll()
                     ApplyViewTransform()
                 end
             elseif InteractionMode == "Select" and not MouseState.lDraggingBox and insideMap then
-                local dx = mx - MouseState.lStartX
-                local dy = my - MouseState.lStartY
+                local sx, sy = MouseState.lStartX, MouseState.lStartY
+                if MouseState.lStartWorldX and MouseState.lStartWorldY then
+                    sx, sy = WorldToCanvas(MouseState.lStartWorldX, MouseState.lStartWorldY)
+                end
+                local dx = mx - sx
+                local dy = my - sy
                 if (dx * dx + dy * dy) > 36.0 then
                     MouseState.lDraggingBox = true
                 end
@@ -7445,7 +8046,9 @@ local function EnsureInputPoll()
                     ViewTransform.cy = MouseState.lPanStartCy - dy / ViewTransform.scale
                     ApplyViewTransform()
                 elseif MouseState.lDraggingBox and mx and my then
-                    FinishBoxSelect(MouseState.lStartX, MouseState.lStartY, mx, my, shiftDown)
+                    local wxS, wyS = MouseState.lStartWorldX, MouseState.lStartWorldY
+                    if not (wxS and wyS) then wxS, wyS = CanvasToWorld(MouseState.lStartX, MouseState.lStartY) end
+                    FinishBoxSelect(wxS, wyS, mx, my, shiftDown)
                 elseif insideMap then
                     HandleMapLeftClick(mx, my, shiftDown)
                 end
@@ -7453,6 +8056,8 @@ local function EnsureInputPoll()
             MouseState.lDownInMap = false
             MouseState.lDraggingBox = false
             MouseState.lPanning = false
+            MouseState.lStartWorldX = nil
+            MouseState.lStartWorldY = nil
         end
 
         -- Handle Right Mouse Button (cancels Place/Paste mode; panning is handled via WASD/Arrows)
@@ -7511,9 +8116,15 @@ local function EnsureInputPoll()
             end
         end
 
-        -- Only rebuild screen-space overlay when cursor actually moved (never churn when stationary during box-select)
+        -- Rebuild screen-space overlay when cursor moved OR camera panned/zoomed (keeps world-anchored marquee & previews in sync)
+        local viewChanged = (Perf.LastOverlayCx ~= ViewTransform.cx)
+            or (Perf.LastOverlayCy ~= ViewTransform.cy)
+            or (Perf.LastOverlayScale ~= ViewTransform.scale)
         if MouseState.lDraggingBox or InteractionMode ~= "Select" then
-            if cursorMoved then
+            if cursorMoved or viewChanged then
+                Perf.LastOverlayCx = ViewTransform.cx
+                Perf.LastOverlayCy = ViewTransform.cy
+                Perf.LastOverlayScale = ViewTransform.scale
                 RefreshDynamicOverlay()
             end
         elseif cursorMoved then
@@ -7642,7 +8253,7 @@ end
 local function SetStationMapCursorMode(pc, win, active)
     if not Core.IsValidObj(pc) then return end
     if not active and Core.IsAnyWidgetClassVisible("WBP_MainMenu_C") then
-        -- Main Menu Cursor Preservation (learning.md §8): never hide cursor on the title screen
+        -- Main Menu Cursor Preservation (learning.md Â§8): never hide cursor on the title screen
         SavedCharInputEnabled = nil
         return
     end
@@ -7778,6 +8389,8 @@ CloseStationMap = function()
     local wasVisible = MapWinVisible
     MapWinVisible = false
     MapWinInViewport = false
+    Perf.LastPendingSig = nil
+    Perf.NativeOverlayGen = (Perf.NativeOverlayGen or 0) + 1
     InteractionMode = "Select"
     PendingBuildable = nil
     WaitingForBuildMenuSelection = false
@@ -8512,7 +9125,7 @@ local function OpenStationMap()
     local floorOuterVBox = Core.CreateRawWidget(PATHS.VerticalBoxClass, outer)
     local floorInnerVBox = Core.CreateRawWidget(PATHS.VerticalBoxClass, outer)
     local floorSlotsBox = Core.CreateRawWidget(PATHS.VerticalBoxClass, outer)
-    local floorUpWrap, floorUpBtn, floorUpText = CreateLabeledButton(win, pc, outer, "↑", 15, 60.0, 30.0, btnBgDark, COLORS.PlayerLocal, function()
+    local floorUpWrap, floorUpBtn, floorUpText = CreateLabeledButton(win, pc, outer, "â†‘", 15, 60.0, 30.0, btnBgDark, COLORS.PlayerLocal, function()
         ExecuteInGameThreadWithDelay(10, function()
             local total = #CurrentFloors
             if total > FLOOR_PAGE_SIZE and FloorPageTopIdx and FloorPageTopIdx < total then
@@ -8521,7 +9134,7 @@ local function OpenStationMap()
             end
         end)
     end)
-    local floorDownWrap, floorDownBtn, floorDownText = CreateLabeledButton(win, pc, outer, "↓", 15, 60.0, 30.0, btnBgDark, COLORS.PlayerLocal, function()
+    local floorDownWrap, floorDownBtn, floorDownText = CreateLabeledButton(win, pc, outer, "â†“", 15, 60.0, 30.0, btnBgDark, COLORS.PlayerLocal, function()
         ExecuteInGameThreadWithDelay(10, function()
             local minTop = math.min(#CurrentFloors, FLOOR_PAGE_SIZE)
             if FloorPageTopIdx and FloorPageTopIdx > minTop then
@@ -8841,11 +9454,13 @@ local function OpenStationMap()
         UpdateStatusBanner("Loading station layout...")
     end
     local t2 = os.clock()
-    Core.Log(string.format("[StationMapProf] OpenTiming ui=%.0fms scanSync=%.0fms canvas=%.0fms total=%.0fms async=%s floor=%d machines=%d walls=%d ports=%d",
-        (t0 - tOpenUI0) * 1000.0, (t1 - t0) * 1000.0, (t2 - t1) * 1000.0, (t2 - tOpenUI0) * 1000.0, tostring(isAsyncBuild),
-        SelectedFloorIdx, #RenderedMachines,
-        (CurrentFloors[SelectedFloorIdx] and CurrentFloors[SelectedFloorIdx].walls and #CurrentFloors[SelectedFloorIdx].walls) or 0,
-        #RenderedPorts))
+    if Core.DEBUG_DIAG then
+        Core.Log(string.format("[StationMapProf] OpenTiming ui=%.0fms scanSync=%.0fms canvas=%.0fms total=%.0fms async=%s floor=%d machines=%d walls=%d ports=%d",
+            (t0 - tOpenUI0) * 1000.0, (t1 - t0) * 1000.0, (t2 - t1) * 1000.0, (t2 - tOpenUI0) * 1000.0, tostring(isAsyncBuild),
+            SelectedFloorIdx, #RenderedMachines,
+            (CurrentFloors[SelectedFloorIdx] and CurrentFloors[SelectedFloorIdx].walls and #CurrentFloors[SelectedFloorIdx].walls) or 0,
+            #RenderedPorts))
+    end
     Perf.MeasureFrameTick = 0
     EnsureInputPoll()
 

@@ -2,6 +2,7 @@
 -- Used by station_minimap.lua, station_map.lua, and logistics.lua.
 
 local Core = require("core")
+local Native = require("station_map_native")
 
 local StationData = {}
 
@@ -1150,7 +1151,7 @@ function StationData.GetPlatformConnectors(platform)
             local up = actor:GetActorUpVector()
             if fw and type(fw.X) == "number" then fx, fy, fz = fw.X, fw.Y or 0.0, fw.Z or 0.0 end
             if up and type(up.X) == "number" then ux, uy, uz = up.X, up.Y or 0.0, up.Z or 1.0 end
-            -- UE left-handed +Y = +Z x +X (avoids GetActorRightVector / K2_GetComponentLocation 0x18 crashes per learning.md §6)
+            -- UE left-handed +Y = +Z x +X (avoids GetActorRightVector / K2_GetComponentLocation 0x18 crashes per learning.md Â§6)
             local crx = uy * fz - uz * fy
             local cry = uz * fx - ux * fz
             local crz = ux * fy - uy * fx
@@ -1209,7 +1210,7 @@ function StationData.GetStationFrameTransform(station)
         if fw and type(fw.X) == "number" then fx, fy, fz = fw.X, fw.Y or 0.0, fw.Z or 0.0 end
         local up = act:GetActorUpVector()
         if up and type(up.X) == "number" then ux, uy, uz = up.X, up.Y or 0.0, up.Z or 1.0 end
-        -- Compute Right = Up x Forward (UE left-handed +Y = +Z x +X); avoids act:GetActorRightVector() 0x18 crash (learning.md §6)
+        -- Compute Right = Up x Forward (UE left-handed +Y = +Z x +X); avoids act:GetActorRightVector() 0x18 crash (learning.md Â§6)
         local crx = uy * fz - uz * fy
         local cry = uz * fx - ux * fz
         local crz = ux * fy - uy * fx
@@ -1271,7 +1272,7 @@ function StationData.GetMachineWorldPosAndYaw(machine, fallbackBounds, xform)
 
     local okL, loc = pcall(function() return machine.Location end)
     if okL and loc then
-        -- machine.Location is station-local PVector in meters (learning.md §1) -> convert to cm
+        -- machine.Location is station-local PVector in meters (learning.md Â§1) -> convert to cm
         local lx, ly, lz = Core.GetFPVector(loc)
         lx, ly, lz = lx * 100.0, ly * 100.0, lz * 100.0
         if xform and xform.hasActor then
@@ -1332,7 +1333,7 @@ local function GetMachineLocalPosAndYaw(machine, xform)
 
     local okL, loc = pcall(readMachineLocationProp, machine)
     if okL and loc then
-        -- machine.Location is station-local PVector in meters (learning.md §1) -> convert to cm
+        -- machine.Location is station-local PVector in meters (learning.md Â§1) -> convert to cm
         local x, y, z = Core.GetFPVector(loc)
         local lx, ly, lz = x * 100.0, y * 100.0, z * 100.0
         local okYaw, lyaw = pcall(readMachineGridYaw, machine)
@@ -2106,9 +2107,11 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
         local tS5 = os.clock()
         finalizeFloorsAndOrigin()
         local tS6 = os.clock()
-        Core.Log(string.format("[StationMapProf] ScanSync total=%.1fms xform=%.1fms plats=%.1fms(%d) machList=%.1fms(%d) elev=%.1fms platBounds=%.1fms finalize=%.1fms",
-            (tS6 - tS0) * 1000.0, (tS1 - tS0) * 1000.0, (tS2 - tS1) * 1000.0, #plats,
-            (tS3 - tS2) * 1000.0, totalM, (tS4 - tS3) * 1000.0, (tS5 - tS4) * 1000.0, (tS6 - tS5) * 1000.0))
+        if Core.DEBUG_DIAG then
+            Core.Log(string.format("[StationMapProf] ScanSync total=%.1fms xform=%.1fms plats=%.1fms(%d) machList=%.1fms(%d) elev=%.1fms platBounds=%.1fms finalize=%.1fms",
+                (tS6 - tS0) * 1000.0, (tS1 - tS0) * 1000.0, (tS2 - tS1) * 1000.0, #plats,
+                (tS3 - tS2) * 1000.0, totalM, (tS4 - tS3) * 1000.0, (tS5 - tS4) * 1000.0, (tS6 - tS5) * 1000.0))
+        end
     end
 
     local function initWallExtraction()
@@ -2158,7 +2161,9 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
         local function logSlowTick()
             local ms = (os.clock() - tTick0) * 1000.0
             if ms > 10.0 then
-                Core.Log(string.format("[StationMapProf] ScanAsyncSLOW phase=%s took=%.1fms", tostring(phaseAtStart), ms))
+                if Core.DEBUG_DIAG then
+                    Core.Log(string.format("[StationMapProf] ScanAsyncSLOW phase=%s took=%.1fms", tostring(phaseAtStart), ms))
+                end
             end
         end
 
@@ -2330,12 +2335,65 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
         end
 
         if phase == "walls_init" then
+            -- Fast path: direct C++ memory read of TArray<FCharacterCollider> (<0.5ms vs 1,591ms in Lua!)
+            local nativeReadOk = false
+            if Native and Native.IsAvailable and Native.IsAvailable() and Core.IsValidObj(station) and #floors > 0 then
+                local env = nil
+                pcall(function()
+                    if station.GetCollisionEnv then env = station:GetCollisionEnv() end
+                    if not Core.IsValidObj(env) then env = station.CollisionEnv end
+                end)
+                if Core.IsValidObj(env) and env.Colliders then
+                    local cols = env.Colliders
+                    local num = cols.GetArrayNum and (tonumber(cols:GetArrayNum()) or 0) or 0
+                    local stWallKey = tostring(station:GetAddress())
+                    local cachedWalls = CachedStationWallsByKey[stWallKey]
+                    if cachedWalls and cachedWalls.total == num and cachedWalls.walls then
+                        for _, wb in ipairs(cachedWalls.walls) do
+                            for _, fl in ipairs(floors) do
+                                if wb.minZ <= (fl.z + 200.0) and wb.maxZ >= (fl.z + 50.0) then
+                                    fl.walls[#fl.walls + 1] = wb
+                                end
+                            end
+                        end
+                        nativeReadOk = true
+                    elseif num > 0 and cols.GetArrayDataAddress then
+                        local dataAddr = cols:GetArrayDataAddress()
+                        local extracted = Native.ReadWallColliders(dataAddr, num, stationInverted, machineIdSet)
+                        if extracted then
+                            CachedStationWallsByKey[stWallKey] = {
+                                total = num, scale = 100.0 / 65536.0, status = "ok_cpp", walls = extracted, time = os.clock(),
+                            }
+                            for _, wb in ipairs(extracted) do
+                                for _, fl in ipairs(floors) do
+                                    if wb.minZ <= (fl.z + 200.0) and wb.maxZ >= (fl.z + 50.0) then
+                                        fl.walls[#fl.walls + 1] = wb
+                                    end
+                                end
+                            end
+                            asyncProf.wallInitMs = (os.clock() - tTick0) * 1000.0
+                            if Core.DEBUG_DIAG then
+                                Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallCpp=%d->%d(%.1fms)",
+                                    totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs, num, #extracted, asyncProf.wallInitMs))
+                            end
+                            nativeReadOk = true
+                        end
+                    end
+                end
+            end
+            if nativeReadOk then
+                finishAsyncBuild()
+                return
+            end
+
             wallState = initWallExtraction()
             asyncProf.wallInitMs = (os.clock() - tTick0) * 1000.0
             logSlowTick()
             if not wallState then
-                Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallInit=%.1fms(cached) walls=0",
-                    totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs, asyncProf.wallInitMs))
+                if Core.DEBUG_DIAG then
+                    Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallInit=%.1fms(cached) walls=0",
+                        totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs, asyncProf.wallInitMs))
+                end
                 finishAsyncBuild()
                 return
             end
@@ -2408,9 +2466,11 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
                 end
             end
             local wallFinMs = (os.clock() - tWFin0) * 1000.0
-            Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallInit=%.1fms wallScan=%d->%d(slices=%d total=%.1fms max=%.1fms merge=%.1fms)",
-                totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs,
-                asyncProf.wallInitMs, ws.num, #extractedWalls, asyncProf.wallSlices, asyncProf.wallMs, asyncProf.wallMaxMs, wallFinMs))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallInit=%.1fms wallScan=%d->%d(slices=%d total=%.1fms max=%.1fms merge=%.1fms)",
+                    totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs,
+                    asyncProf.wallInitMs, ws.num, #extractedWalls, asyncProf.wallSlices, asyncProf.wallMs, asyncProf.wallMaxMs, wallFinMs))
+            end
             finishAsyncBuild()
         end
     end
@@ -3363,15 +3423,43 @@ end
 
 local function readMachineRecipeObj(m) return m.Recipe end
 
-local function BuildRotatedPortsFromTemplate(templateList, mwx, mwy, myaw)
+local function BuildRotatedPortsFromTemplate(templateList, mwx, mwy, myaw, machine)
     local ports = {}
     if not templateList or #templateList == 0 then return ports end
     local rad = math.rad(myaw or 0.0)
     local cosA, sinA = math.cos(rad), math.sin(rad)
     local ox = mwx or 0.0
     local oy = mwy or 0.0
+
+    -- Read live per-machine PortStates (TArray<bool>) once; ports without PortStates default to enabled (green)
+    local disabledByIdx = nil
+    if Core.IsValidObj(machine) then
+        pcall(function()
+            local ps = machine.PortStates
+            if ps ~= nil then
+                local pLen = ps.GetArrayNum and ps:GetArrayNum() or #ps
+                if type(pLen) == "number" and pLen > 0 then
+                    for pi = 1, math.min(pLen, 32) do
+                        local okE, val = pcall(function() return ps[pi] end)
+                        if okE and val == false then
+                            if not disabledByIdx then disabledByIdx = {} end
+                            disabledByIdx[pi - 1] = true
+                        end
+                    end
+                end
+            end
+        end)
+    end
+
     for i = 1, #templateList do
         local tp = templateList[i]
+        local rnx = (tp.nx or 0.0) * cosA - (tp.ny or 0.0) * sinA
+        local rny = (tp.nx or 0.0) * sinA + (tp.ny or 0.0) * cosA
+        local isVert = (math.abs(rnx) > math.abs(rny))
+        local enabled = true
+        if disabledByIdx and tp.portIdx ~= nil and disabledByIdx[tp.portIdx] then
+            enabled = false
+        end
         ports[i] = {
             px = ox + tp.portLx * cosA - tp.portLy * sinA,
             py = oy + tp.portLx * sinA + tp.portLy * cosA,
@@ -3380,6 +3468,9 @@ local function BuildRotatedPortsFromTemplate(templateList, mwx, mwy, myaw)
             isInput = tp.isInput,
             isOutput = tp.isOutput,
             isConnectedBySim = tp.connected,
+            isVert = isVert,
+            enabled = enabled,
+            portIdx = tp.portIdx,
         }
     end
     return ports
@@ -3406,7 +3497,7 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
     if templateKey then
         local cachedTpl = CachedPortTemplatesByKey[templateKey]
         if cachedTpl ~= nil then
-            return BuildRotatedPortsFromTemplate(cachedTpl, mwx, mwy, myaw)
+            return BuildRotatedPortsFromTemplate(cachedTpl, mwx, mwy, myaw, machine)
         end
     end
 
@@ -3521,6 +3612,8 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
             local rad = math.rad(myaw or 0.0)
             local cosA, sinA = math.cos(rad), math.sin(rad)
             local mergedActorTpl = {}
+            local seqIdx = 0
+            local minParsedIdx = nil
 
             pcall(function()
                 local scCls = GetClassCached("SceneComponent", "/Script/Engine.SceneComponent")
@@ -3554,16 +3647,34 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
                                     end
                                     local tangX = snapTangent(ux, cxCells)
                                     local tangY = snapTangent(uy, cyCells)
-                                    local portUx = (nx ~= 0) and (nx * math.max(12.0, halfCmX - 22.0)) or tangX
-                                    local portUy = (ny ~= 0) and (ny * math.max(12.0, halfCmY - 22.0)) or tangY
+                                    -- Place thin port bar directly astride the machine border
+                                    local portUx = (nx ~= 0) and (nx * halfCmX) or tangX
+                                    local portUy = (ny ~= 0) and (ny * halfCmY) or tangY
                                     local adjUx = (nx ~= 0) and (nx * (halfCmX + 50.0)) or tangX
                                     local adjUy = (ny ~= 0) and (ny * (halfCmY + 50.0)) or tangY
+
+                                    local pIdx = nil
+                                    pcall(function()
+                                        if cmp.PortIndex ~= nil then pIdx = tonumber(cmp.PortIndex) end
+                                    end)
+                                    if pIdx == nil then
+                                        local numStr = cn:match("(%d+)$")
+                                        if numStr then
+                                            pIdx = tonumber(numStr)
+                                            if minParsedIdx == nil or pIdx < minParsedIdx then minParsedIdx = pIdx end
+                                        else
+                                            pIdx = seqIdx
+                                        end
+                                    end
+                                    seqIdx = seqIdx + 1
 
                                     local dedupKey = string.format("%.0f,%.0f", portUx / 20.0, portUy / 20.0)
                                     if not mergedActorTpl[dedupKey] then
                                         mergedActorTpl[dedupKey] = {
                                             portLx = portUx, portLy = portUy,
                                             adjLx = adjUx, adjLy = adjUy,
+                                            nx = nx, ny = ny,
+                                            portIdx = pIdx,
                                             isInput = true,
                                             isOutput = true,
                                             connected = nil,
@@ -3578,13 +3689,16 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
 
             local actorTplList = {}
             for _, tp in pairs(mergedActorTpl) do
+                if minParsedIdx and minParsedIdx > 0 and tp.portIdx ~= nil then
+                    tp.portIdx = tp.portIdx - minParsedIdx
+                end
                 actorTplList[#actorTplList + 1] = tp
             end
             if #actorTplList > 0 then
                 if templateKey then
                     CachedPortTemplatesByKey[templateKey] = actorTplList
                 end
-                return BuildRotatedPortsFromTemplate(actorTplList, mwx, mwy, myaw)
+                return BuildRotatedPortsFromTemplate(actorTplList, mwx, mwy, myaw, machine)
             end
         end
     end
@@ -3634,12 +3748,16 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
 
     -- Deduplicate ports sharing the same XY coordinate cell (some machines share bidirectional slots)
     local merged = {}
+    local mergedOrder = {}
+    local nextSeqPortIdx = 0
     local function addPortVec(v, isIn)
         local key = string.format("%.2f,%.2f", v.x, v.y)
         local entry = merged[key]
         if not entry then
-            entry = { vx = v.x, vy = v.y, vz = v.z, isInput = false, isOutput = false, connected = false }
+            entry = { vx = v.x, vy = v.y, vz = v.z, isInput = false, isOutput = false, connected = false, portIdx = nextSeqPortIdx }
+            nextSeqPortIdx = nextSeqPortIdx + 1
             merged[key] = entry
+            mergedOrder[#mergedOrder + 1] = entry
         end
         if isIn then entry.isInput = true else entry.isOutput = true end
         if v.connected then entry.connected = true end
@@ -3647,12 +3765,10 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
     for _, v in ipairs(rawInputs) do addPortVec(v, true) end
     for _, v in ipairs(rawOutputs) do addPortVec(v, false) end
 
-    -- MachineInputs / Outputs are 50cm grid offsets centered on the machine actor origin (0,0).
-    -- Shift visual center 9.7cm (~1/6 of a 58cm port badge) inside the wall seam so 2/3 sits inside and 1/3 outside.
-    local PORT_INWARD_SHIFT_CM = 9.7
+    -- Place thin port bar directly astride the machine border seam (0 inward shift)
     local tplList = {}
 
-    for _, mp in pairs(merged) do
+    for _, mp in ipairs(mergedOrder) do
         local lx = mp.vx * 50.0
         local ly = mp.vy * 50.0
 
@@ -3672,10 +3788,13 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
         end
 
         tplList[#tplList + 1] = {
-            portLx = lx - PORT_INWARD_SHIFT_CM * nx,
-            portLy = ly - PORT_INWARD_SHIFT_CM * ny,
+            portLx = lx,
+            portLy = ly,
             adjLx = lx + 50.0 * nx,
             adjLy = ly + 50.0 * ny,
+            nx = nx,
+            ny = ny,
+            portIdx = mp.portIdx,
             isInput = mp.isInput,
             isOutput = mp.isOutput,
             connected = mp.connected,
@@ -3686,7 +3805,7 @@ function StationData.GetMachineItemPorts(machine, mwx, mwy, myaw, cellsX, cellsY
         CachedPortTemplatesByKey[templateKey] = tplList
     end
 
-    return BuildRotatedPortsFromTemplate(tplList, mwx, mwy, myaw)
+    return BuildRotatedPortsFromTemplate(tplList, mwx, mwy, myaw, machine)
 end
 
 function StationData.GetProducerOutputsAndRates(machine)
@@ -3924,7 +4043,7 @@ function StationData.GetMachineFootprintCells(machine, buildableOpt)
                 StationData.ForEachArray(compsRaw, function(_, elem)
                     local c = Core.UnwrapArrayElem(elem)
                     if Core.IsValidObj(c) and c.StaticMesh and c.StaticMesh.ExtendedBounds then
-                        -- Never call c:IsVisible() or c.StaticMesh:GetFName() (UE4SS 0x18 crash triggers; learning.md §6)
+                        -- Never call c:IsVisible() or c.StaticMesh:GetFName() (UE4SS 0x18 crash triggers; learning.md Â§6)
                         local hidden = (c.bHiddenInGame == true)
                         local compName = ""
                         pcall(function() compName = c:GetFName():ToString() end)
