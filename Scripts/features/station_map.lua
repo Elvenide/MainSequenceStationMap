@@ -287,7 +287,7 @@ function Perf.Prof.OnTickStart(now)
     P.curEvents = {}
 end
 
-function Perf.Prof.OnTickEnd(tStart)
+function Perf.Prof.OnTickEnd(tStart, modeStr, ghostCount)
     local P = Perf.Prof
     local now = os.clock()
     local tickLuaMs = (now - tStart) * 1000.0
@@ -300,7 +300,7 @@ function Perf.Prof.OnTickEnd(tStart)
         local curStr = (#P.curEvents > 0) and table.concat(P.curEvents, ";") or "none"
         Core.Log(string.format("[StationMapProf] HITCH dt=%.1fms (%.1ffps) tickLua=%.1fms prev=[%s] cur=[%s] pumps=[%s] mode=%s ghosts=%d selW=%d prevW=%d",
             dtMs, 1000.0 / math.max(0.1, dtMs), tickLuaMs, prevStr, curStr, P.ActivePumpsStr(),
-            tostring(InteractionMode), #PendingGhosts, selW, prevW))
+            tostring(modeStr or "?"), ghostCount or 0, selW, prevW))
     end
 
     if (now - P.winStart) >= 1.0 and P.winFrames > 0 then
@@ -312,7 +312,7 @@ function Perf.Prof.OnTickEnd(tStart)
             local selW, prevW = P.GetCanvasCounts()
             Core.Log(string.format("[StationMapProf] FPS avg=%.1f min=%.1f worstDt=%.1fms worstTickLua=%.1fms frames=%d mode=%s ghosts=%d selW=%d prevW=%d pumps=[%s]",
                 avgFps, minFps, P.winMaxDt, P.winMaxLua, P.winFrames,
-                tostring(InteractionMode), #PendingGhosts, selW, prevW, P.ActivePumpsStr()))
+                tostring(modeStr or "?"), ghostCount or 0, selW, prevW, P.ActivePumpsStr()))
         end
         P.winStart = now
         P.winFrames = 0
@@ -4667,6 +4667,7 @@ RefreshStationMapCanvas = function(machinesOnly)
         end
         OnViewportChangedStatic()
     end
+    rcTimings.preRT = (os.clock() - tRC0) * 1000.0
 
     if useRT then
         MachineRenderGen = MachineRenderGen + 1
@@ -4731,6 +4732,7 @@ RefreshStationMapCanvas = function(machinesOnly)
                     rtGeom = nil
                 end
             end
+            local tWAdd0 = os.clock()
             if rtGeom and rtGeom.walls and #rtGeom.walls > 0 then
                 for i = 1, #rtGeom.walls do
                     local w = rtGeom.walls[i]
@@ -4741,6 +4743,7 @@ RefreshStationMapCanvas = function(machinesOnly)
                     rtFloor.AddWall(w.cx, w.cy, math.max(12.0, w.maxX - w.minX), math.max(12.0, w.maxY - w.minY), deferWallDirty)
                 end
             end
+            rcTimings.addWalls = (os.clock() - tWAdd0) * 1000.0
 
             local function getPaddedVisibleWorldRectRT()
                 local scale = math.max(0.05, ViewTransform.scale or 0.36)
@@ -5943,8 +5946,8 @@ RefreshStationMapCanvas = function(machinesOnly)
     RefreshSelectionLayer()
     ApplyViewTransform()
     RefreshDynamicOverlay()
-    Core.Log(string.format("[StationMapProf] RefreshCanvasDone total=%.1fms machinesOnly=%s floor=%d walls=%d mach=%d %s",
-        (os.clock() - tRC0) * 1000.0, tostring(machinesOnly == true), SelectedFloorIdx,
+    Core.Log(string.format("[StationMapProf] RefreshCanvasDone total=%.1fms preRT=%.1fms addWalls=%.1fms machinesOnly=%s floor=%d walls=%d mach=%d %s",
+        (os.clock() - tRC0) * 1000.0, rcTimings.preRT or 0.0, rcTimings.addWalls or 0.0, tostring(machinesOnly == true), SelectedFloorIdx,
         (floor and floor.walls and #floor.walls) or 0, (floor and floor.machines and #floor.machines) or 0, Perf.Prof.GetFpsStr()))
 end
 
@@ -7171,7 +7174,7 @@ local function EnsureInputPoll()
 
         local pc = Core.GetLocalPlayerController()
         if not Core.IsValidObj(pc) then
-            Perf.Prof.OnTickEnd(tTickStart)
+            Perf.Prof.OnTickEnd(tTickStart, InteractionMode, #PendingGhosts)
             ExecuteInGameThreadAfterFrames(1, Tick)
             return
         end
@@ -7404,7 +7407,7 @@ local function EnsureInputPoll()
             end
         end
 
-        Perf.Prof.OnTickEnd(tTickStart)
+        Perf.Prof.OnTickEnd(tTickStart, InteractionMode, #PendingGhosts)
         ExecuteInGameThreadAfterFrames(1, Tick)
     end
 
