@@ -3159,7 +3159,7 @@ local function CountTableKeys(t)
 end
 
 UpdateStatusBanner = function(textOverride)
-    if not MapUI then return end
+    if not MapUI or not IsMapOpen() then return end
     local selCount = CountTableKeys(SelectedMachines) + CountTableKeys(SelectedGhosts)
     if Core.IsValidObj(MapUI.SelPillWrap) and Core.IsValidObj(MapUI.SelPillText) then
         pcall(function()
@@ -3366,7 +3366,7 @@ local function RefreshModificationCostPanel(summary, freshPC)
 end
 
 UpdateActionBar = function(force)
-    if not MapUI then return end
+    if not MapUI or not IsMapOpen() then return end
     local delCount = CountTableKeys(PendingDeletes)
     local pendingN = #PendingGhosts + delCount
     local sig = string.format("%d:%d:%s", #PendingGhosts, delCount, tostring(ApplyInProgress))
@@ -4444,7 +4444,7 @@ local function AppendGhostsToSelectionCanvas(newGhosts, onDone)
 end
 
 local function RefreshSelectionLayer(selectionOnly)
-    if not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then return end
+    if not MapUI or not IsMapOpen() or not Core.IsValidObj(MapUI.SelectionCanvas) then return end
     if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
         Perf.RefreshNativeOverlay()
         if not selectionOnly then UpdateActionBar() end
@@ -6940,14 +6940,18 @@ local function CommitPendingGhosts()
         for i = 1, #remaining do stillPending[#stillPending + 1] = remaining[i] end
         for i = qIdx, totalBuilds do stillPending[#stillPending + 1] = buildQueue[i] end
         PendingGhosts = stillPending
-        RefreshSelectionLayer()
-        if IsMapOpen() and type(SyncFloorMachinesIncremental) == "function" then
-            SyncFloorMachinesIncremental()
+        if IsMapOpen() then
+            RefreshSelectionLayer()
+            if type(SyncFloorMachinesIncremental) == "function" then
+                SyncFloorMachinesIncremental()
+            end
         end
     end
 
     Core.Log(string.format("[StationMap] ApplyChanges starting incrementally (%d delete(s), %d build(s))", totalDeletes, totalBuilds))
-    UpdateStatusBanner(string.format("Applying changes: 0 / %d...", totalCount))
+    if IsMapOpen() then
+        UpdateStatusBanner(string.format("Applying changes: 0 / %d...", totalCount))
+    end
 
     local function finishApply()
         ApplyInProgress = false
@@ -6959,8 +6963,10 @@ local function CommitPendingGhosts()
         for _, remD in ipairs(remainingDeletes) do
             PendingDeletes[remD.addr] = remD
         end
-        UpdateActionBar()
-        RefreshSelectionLayer()
+        if IsMapOpen() then
+            UpdateActionBar(true)
+            RefreshSelectionLayer()
+        end
 
         if builtCount > 0 or deletedCount > 0 then
             local parts = {}
@@ -7148,21 +7154,29 @@ local function CommitPendingGhosts()
         if dIdx <= totalDeletes then
             while dIdx <= totalDeletes and doneThisFrame < OPS_PER_FRAME do
                 local dm = delList[dIdx]
-                local ok, err = IssueRemoteDisassembleMachine(curPC, dm.machine)
-                if ok then
+                if not Core.IsValidObj(dm.machine) then
                     deletedCount = deletedCount + 1
                     PendingDeletes[dm.addr] = nil
                     liveVisualDirty = true
-                    table.insert(disassembledMachines, dm.machine)
                 else
-                    lastErr = err
-                    table.insert(remainingDeletes, dm)
+                    local ok, err = IssueRemoteDisassembleMachine(curPC, dm.machine)
+                    if ok then
+                        deletedCount = deletedCount + 1
+                        PendingDeletes[dm.addr] = nil
+                        liveVisualDirty = true
+                        table.insert(disassembledMachines, dm.machine)
+                    else
+                        lastErr = err
+                        table.insert(remainingDeletes, dm)
+                    end
                 end
                 dIdx = dIdx + 1
                 doneThisFrame = doneThisFrame + 1
             end
             if dIdx <= totalDeletes then
-                UpdateStatusBanner(string.format("Applying changes: %d / %d...", builtCount + deletedCount, totalCount))
+                if IsMapOpen() then
+                    UpdateStatusBanner(string.format("Applying changes: %d / %d...", builtCount + deletedCount, totalCount))
+                end
                 syncLiveProgressVisuals(false)
                 ExecuteInGameThreadAfterFrames(1, safePumpApplyBatch)
                 return
@@ -7170,7 +7184,9 @@ local function CommitPendingGhosts()
                 -- Poll until disassembled machines actually vanish from the simulation (handles high-RTT MP),
                 -- with a 2.5s safety cap so builds always proceed.
                 buildPhaseStarted = true
-                UpdateStatusBanner(string.format("Applying changes: %d / %d...", builtCount + deletedCount, totalCount))
+                if IsMapOpen() then
+                    UpdateStatusBanner(string.format("Applying changes: %d / %d...", builtCount + deletedCount, totalCount))
+                end
                 syncLiveProgressVisuals(true)
                 local delDeadline = os.clock() + 2.5
                 local function waitForDisassembles()
@@ -8341,6 +8357,8 @@ CloseStationMap = function()
     local wasVisible = MapWinVisible
     MapWinVisible = false
     MapWinInViewport = false
+    Perf.LastPendingSig = nil
+    Perf.NativeOverlayGen = (Perf.NativeOverlayGen or 0) + 1
     InteractionMode = "Select"
     PendingBuildable = nil
     WaitingForBuildMenuSelection = false
