@@ -329,7 +329,7 @@ namespace SMNative
                     }
                 }
 
-                // 3. Optional grid
+                // 3. Crisp grid lines (always visible at 1-cell minor + 4-cell major)
                 if (drawGrid && cellCm > 1.0f)
                 {
                     float maxX = minX + static_cast<float>(widthPx) / pxPerCm;
@@ -339,20 +339,20 @@ namespace SMNative
                     int r0 = static_cast<int>(std::floor((minY - gridOriginY) / cellCm));
                     int r1 = static_cast<int>(std::ceil((maxY - gridOriginY) / cellCm));
                     float cellPx = cellCm * pxPerCm;
-                    int step = (cellPx >= 6.0f) ? 1 : ((cellPx >= 2.5f) ? 4 : 8);
+                    int step = (cellPx >= 4.0f) ? 1 : 4;
                     for (int c = c0; c <= c1; ++c)
                     {
                         if ((c % step) != 0) continue;
                         bool maj = ((c % 4) == 0);
                         float x = toPxX(gridOriginX + static_cast<float>(c) * cellCm);
-                        cv.FillRectAA(x, static_cast<float>(heightPx) * 0.5f, maj ? 1.5f : 1.0f, static_cast<float>(heightPx), maj ? colGridMaj : colGridMin);
+                        cv.FillRectAA(x, static_cast<float>(heightPx) * 0.5f, maj ? 1.8f : 1.0f, static_cast<float>(heightPx), maj ? colGridMaj : colGridMin);
                     }
                     for (int r = r0; r <= r1; ++r)
                     {
                         if ((r % step) != 0) continue;
                         bool maj = ((r % 4) == 0);
                         float y = toPxY(gridOriginY + static_cast<float>(r) * cellCm);
-                        cv.FillRectAA(static_cast<float>(widthPx) * 0.5f, y, static_cast<float>(widthPx), maj ? 1.5f : 1.0f, maj ? colGridMaj : colGridMin);
+                        cv.FillRectAA(static_cast<float>(widthPx) * 0.5f, y, static_cast<float>(widthPx), maj ? 1.8f : 1.0f, maj ? colGridMaj : colGridMin);
                     }
                 }
 
@@ -546,6 +546,133 @@ namespace SMNative
         return 1;
     }
 
+    // SMNative_StartRenderBelts(outPngPath, widthPx, heightPx, minX, minY, pxPerCm, payloadCsv)
+    // Off-thread rasterizer for ALL conveyor belts (+ chevrons), underground links, and item ports!
+    static int Lua_StartRenderBelts(const RC::LuaMadeSimple::Lua& lua)
+    {
+        if (lua.get_stack_size() < 7 || !lua.is_string(1) || !lua.is_string(7))
+        {
+            lua.set_integer(0);
+            return 1;
+        }
+        std::string outPath(lua.get_string(1));
+        int widthPx   = static_cast<int>(lua.get_integer(1));
+        int heightPx  = static_cast<int>(lua.get_integer(1));
+        float minX    = static_cast<float>(lua.get_number(1));
+        float minY    = static_cast<float>(lua.get_number(1));
+        float pxPerCm = static_cast<float>(lua.get_number(1));
+        std::string payload(lua.get_string(1));
+
+        if (widthPx <= 0 || heightPx <= 0 || widthPx > 4096 || heightPx > 4096 || pxPerCm <= 0.0f)
+        {
+            lua.set_integer(0);
+            return 1;
+        }
+
+        std::shared_ptr<AsyncJob> job;
+        int64_t jobId = RegisterJob(job);
+
+        std::thread([job, outPath = std::move(outPath), widthPx, heightPx, minX, minY, pxPerCm, payload = std::move(payload)]() {
+            auto t0 = std::chrono::steady_clock::now();
+            try
+            {
+                Canvas2D cv(widthPx, heightPx);
+                TextReader rd(payload);
+
+                auto toPxX = [&](float wx) { return (wx - minX) * pxPerCm; };
+                auto toPxY = [&](float wy) { return (wy - minY) * pxPerCm; };
+
+                const ColorRGBA railCol    = MakeColor(0.05f, 0.06f, 0.08f, 0.98f);
+                const ColorRGBA colPortOut = MakeColor(0.040f, 0.050f, 0.070f, 0.98f);
+                const ColorRGBA colPortRim = MakeColor(0.750f, 0.800f, 0.880f, 0.96f);
+                const ColorRGBA colPortIn  = MakeColor(0.250f, 0.300f, 0.360f, 0.96f);
+
+                auto getTierArrow = [](int32_t tier) -> ColorRGBA {
+                    if (tier == 2) return MakeColor(0.18f, 0.78f, 1.00f, 0.98f);
+                    if (tier >= 3) return MakeColor(0.78f, 0.36f, 1.00f, 0.98f);
+                    return MakeColor(1.00f, 0.84f, 0.14f, 0.98f);
+                };
+
+                // 1. Conveyor belts
+                uint32_t nB = 0;
+                if (rd.ReadUInt(nB))
+                {
+                    for (uint32_t i = 0; i < nB; ++i)
+                    {
+                        float cx, cy, w, h, yaw;
+                        int32_t tier = 1;
+                        if (!rd.ReadFloat(cx) || !rd.ReadFloat(cy) || !rd.ReadFloat(w) || !rd.ReadFloat(h) || !rd.ReadFloat(yaw) || !rd.ReadInt(tier)) break;
+                        float dark = (tier == 1) ? 1.0f : ((tier == 2) ? 0.78f : 0.62f);
+                        ColorRGBA bedCol = MakeColor(0.22f * dark, 0.24f * dark, 0.27f * dark, 0.96f);
+                        ColorRGBA arrCol = getTierArrow(tier);
+                        float pxW = std::max(3.0f, w * pxPerCm);
+                        float pxH = std::max(3.0f, h * pxPerCm);
+                        float mx = toPxX(cx), my = toPxY(cy);
+                        cv.FillRectAA(mx, my, pxW, pxH, railCol);
+                        int norm = (static_cast<int>(std::floor(yaw / 90.0f + 0.5f)) % 4 + 4) % 4;
+                        bool isVert = (norm == 1 || norm == 3);
+                        float rTh = std::max(1.0f, std::min(pxW, pxH) * 0.14f);
+                        cv.FillRectAA(mx, my, isVert ? std::max(2.0f, pxW - rTh * 2.0f) : pxW, isVert ? pxH : std::max(2.0f, pxH - rTh * 2.0f), bedCol);
+                        float armLen = std::max(3.0f, std::min(pxW, pxH) * 0.34f);
+                        cv.DrawChevron(mx, my, armLen, std::max(1.2f, armLen * 0.22f), yaw, arrCol);
+                    }
+                }
+
+                // 2. Underground links
+                uint32_t nL = 0;
+                if (rd.ReadUInt(nL))
+                {
+                    for (uint32_t i = 0; i < nL; ++i)
+                    {
+                        float x1, y1, x2, y2;
+                        int32_t tier = 1;
+                        if (!rd.ReadFloat(x1) || !rd.ReadFloat(y1) || !rd.ReadFloat(x2) || !rd.ReadFloat(y2) || !rd.ReadInt(tier)) break;
+                        ColorRGBA ac = getTierArrow(tier);
+                        float px1 = toPxX(x1), py1 = toPxY(y1), px2 = toPxX(x2), py2 = toPxY(y2);
+                        cv.DrawDashedLine(px1, py1, px2, py2, ac, std::max(1.5f, 2.2f * (pxPerCm / 0.48f)), 7.0f, 4.5f);
+                        float ang = std::atan2(py2 - py1, px2 - px1) * 57.295779513f;
+                        cv.DrawChevron((px1 + px2) * 0.5f, (py1 + py2) * 0.5f, std::max(4.5f, 8.5f * (pxPerCm / 0.48f)), 1.8f, ang, ac);
+                    }
+                }
+
+                // 3. Item ports
+                uint32_t nPt = 0;
+                if (rd.ReadUInt(nPt))
+                {
+                    float portPx = std::max(5.0f, 100.0f * pxPerCm * 0.54f);
+                    for (uint32_t i = 0; i < nPt; ++i)
+                    {
+                        float x, y;
+                        if (!rd.ReadFloat(x) || !rd.ReadFloat(y)) break;
+                        float px = toPxX(x), py = toPxY(y);
+                        cv.FillRectAA(px, py, portPx, portPx, colPortOut);
+                        cv.FillRectAA(px, py, std::max(3.0f, portPx - 2.0f), std::max(3.0f, portPx - 2.0f), colPortRim);
+                        cv.FillRectAA(px, py, std::max(2.0f, portPx - 4.0f), std::max(2.0f, portPx - 4.0f), colPortIn);
+                    }
+                }
+
+                bool ok = FastPngWriter::WriteRGBA(outPath, widthPx, heightPx, cv.pixels.data());
+                auto t1 = std::chrono::steady_clock::now();
+                job->elapsedMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+                if (ok) job->state.store(1);
+                else { job->errorMsg = "WriteRGBA failed"; job->state.store(2); }
+            }
+            catch (const std::exception& e)
+            {
+                job->errorMsg = e.what();
+                job->state.store(2);
+            }
+            catch (...)
+            {
+                job->errorMsg = "unknown exception";
+                job->state.store(2);
+            }
+        }).detach();
+
+        lua.set_integer(jobId);
+        return 1;
+    }
+
     // SMNative_PollJob(jobId) -> "pending" | "done:<ms>" | "error:<msg>"
     static int Lua_PollJob(const RC::LuaMadeSimple::Lua& lua)
     {
@@ -594,6 +721,7 @@ namespace SMNative
         RC::LuaMadeSimple::Lua::LuaFunction fWall = &Lua_ReadWallColliders;
         RC::LuaMadeSimple::Lua::LuaFunction fGeom = &Lua_BuildFloorGeometry;
         RC::LuaMadeSimple::Lua::LuaFunction fFloor = &Lua_StartRenderFloor;
+        RC::LuaMadeSimple::Lua::LuaFunction fBelts = &Lua_StartRenderBelts;
         RC::LuaMadeSimple::Lua::LuaFunction fOvl = &Lua_StartRenderOverlay;
         RC::LuaMadeSimple::Lua::LuaFunction fPoll = &Lua_PollJob;
 
@@ -601,6 +729,7 @@ namespace SMNative
         lua.register_function("SMNative_ReadWallColliders", fWall);
         lua.register_function("SMNative_BuildFloorGeometry", fGeom);
         lua.register_function("SMNative_StartRenderFloor", fFloor);
+        lua.register_function("SMNative_StartRenderBelts", fBelts);
         lua.register_function("SMNative_StartRenderOverlay", fOvl);
         lua.register_function("SMNative_PollJob", fPoll);
     }

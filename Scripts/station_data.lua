@@ -2,6 +2,7 @@
 -- Used by station_minimap.lua, station_map.lua, and logistics.lua.
 
 local Core = require("core")
+local Native = require("station_map_native")
 
 local StationData = {}
 
@@ -2330,6 +2331,55 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
         end
 
         if phase == "walls_init" then
+            -- Fast path: direct C++ memory read of TArray<FCharacterCollider> (<0.5ms vs 1,591ms in Lua!)
+            local nativeReadOk = false
+            if Native and Native.IsAvailable and Native.IsAvailable() and Core.IsValidObj(station) and #floors > 0 then
+                local env = nil
+                pcall(function()
+                    if station.GetCollisionEnv then env = station:GetCollisionEnv() end
+                    if not Core.IsValidObj(env) then env = station.CollisionEnv end
+                end)
+                if Core.IsValidObj(env) and env.Colliders then
+                    local cols = env.Colliders
+                    local num = cols.GetArrayNum and (tonumber(cols:GetArrayNum()) or 0) or 0
+                    local stWallKey = tostring(station:GetAddress())
+                    local cachedWalls = CachedStationWallsByKey[stWallKey]
+                    if cachedWalls and cachedWalls.total == num and cachedWalls.walls then
+                        for _, wb in ipairs(cachedWalls.walls) do
+                            for _, fl in ipairs(floors) do
+                                if wb.minZ <= (fl.z + 200.0) and wb.maxZ >= (fl.z + 50.0) then
+                                    fl.walls[#fl.walls + 1] = wb
+                                end
+                            end
+                        end
+                        nativeReadOk = true
+                    elseif num > 0 and cols.GetArrayDataAddress then
+                        local dataAddr = cols:GetArrayDataAddress()
+                        local extracted = Native.ReadWallColliders(dataAddr, num, stationInverted, machineIdSet)
+                        if extracted then
+                            CachedStationWallsByKey[stWallKey] = {
+                                total = num, scale = 100.0 / 65536.0, status = "ok_cpp", walls = extracted, time = os.clock(),
+                            }
+                            for _, wb in ipairs(extracted) do
+                                for _, fl in ipairs(floors) do
+                                    if wb.minZ <= (fl.z + 200.0) and wb.maxZ >= (fl.z + 50.0) then
+                                        fl.walls[#fl.walls + 1] = wb
+                                    end
+                                end
+                            end
+                            asyncProf.wallInitMs = (os.clock() - tTick0) * 1000.0
+                            Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallCpp=%d->%d(%.1fms)",
+                                totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs, num, #extracted, asyncProf.wallInitMs))
+                            nativeReadOk = true
+                        end
+                    end
+                end
+            end
+            if nativeReadOk then
+                finishAsyncBuild()
+                return
+            end
+
             wallState = initWallExtraction()
             asyncProf.wallInitMs = (os.clock() - tTick0) * 1000.0
             logSlowTick()

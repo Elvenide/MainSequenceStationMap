@@ -375,13 +375,14 @@ end
 function Perf.DestroyActiveRT()
     Perf.LastPendingSig = nil
     if MapUI then
-        for _, k in ipairs({ "GridTileImg", "NativeFloorImg", "NativeOverlayImg" }) do
+        for _, k in ipairs({ "GridTileImg", "NativeFloorImg", "NativeBeltsImg", "NativeOverlayImg" }) do
             local img = MapUI[k]
             if Core.IsValidObj(img) and img.SetBrushResourceObject then
                 pcall(function() img:SetBrushResourceObject(nil) end)
             end
         end
         MapUI.NativeFloorTex = nil
+        MapUI.NativeBeltsTex = nil
         MapUI.NativeOverlayTex = nil
     end
     if MapUI and Core.IsValidObj(MapUI.GridTileImg) then
@@ -4500,10 +4501,20 @@ RefreshStationMapCanvas = function(machinesOnly)
                 end
             end)
         end
+        if MapUI.NativeBeltsImg and Core.IsValidObj(MapUI.NativeBeltsImg) then
+            pcall(function()
+                if MapUI.NativeBeltsImg.SetBrushResourceObject then
+                    MapUI.NativeBeltsImg:SetBrushResourceObject(nil)
+                end
+            end)
+        end
         MapUI.GridTileImg = nil
         MapUI.GridTileRT = nil
         MapUI.NativeFloorImg = nil
         MapUI.NativeFloorTex = nil
+        MapUI.NativeBeltsImg = nil
+        MapUI.NativeBeltsSlot = nil
+        MapUI.NativeBeltsTex = nil
         ClearCanvasChildren(MapUI.MapCanvas)
         RenderedGridLines = {}
         LastGridTier = nil
@@ -4683,8 +4694,8 @@ RefreshStationMapCanvas = function(machinesOnly)
         end
 
         local tGrid0 = os.clock()
-        local tiledGridOk = false
-        if useRT and Perf.RT and Perf.RT.GetOrCreateGridTileRT then
+        local tiledGridOk = (Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable()) == true
+        if (not tiledGridOk) and useRT and Perf.RT and Perf.RT.GetOrCreateGridTileRT then
             local screenCellPx = CELL_CM * ViewTransform.scale
             local initTier = (screenCellPx >= 10.0) and 1 or ((screenCellPx >= 3.8) and 2 or 3)
             local gridRT = Perf.RT.GetOrCreateGridTileRT(pc, initTier, BASE_CELL_PX, COLORS)
@@ -5048,6 +5059,66 @@ RefreshStationMapCanvas = function(machinesOnly)
             local seenUndergroundPairs = {}
             local ugLinkByKey = {}
             local ugKeysByAddr = {}
+            local useNativeBelts = (Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable()) == true
+            local nativeBeltsByAddr = {}
+            local nativeLinksByKey = {}
+            local nativePortsByAddr = {}
+            local nativeBeltsDirty = false
+            local nativeBeltsGen = 0
+            local function flushNativeBelts()
+                if not useNativeBelts or not nativeBeltsDirty or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.MapCanvas) then return end
+                nativeBeltsDirty = false
+                nativeBeltsGen = nativeBeltsGen + 1
+                local myBGen = nativeBeltsGen
+                local bList, lList, pList = {}, {}, {}
+                for _, b in pairs(nativeBeltsByAddr) do bList[#bList + 1] = b end
+                for _, lk in pairs(nativeLinksByKey) do lList[#lList + 1] = lk end
+                for _, pl in pairs(nativePortsByAddr) do
+                    for i = 1, #pl do pList[#pList + 1] = pl[i] end
+                end
+                Perf.Native.RenderBeltsAsync(pc, bList, lList, pList, CELL_CM,
+                    function()
+                        return (myBGen ~= nativeBeltsGen) or (Perf.ActiveRT ~= rtFloor) or (not IsMapOpen()) or (not MapUI) or (not Core.IsValidObj(MapUI.MapCanvas))
+                    end,
+                    function(tex, minX, minY, spanW, spanH, cppMs, impMs)
+                        if myBGen ~= nativeBeltsGen or Perf.ActiveRT ~= rtFloor or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.MapCanvas) then return end
+                        if not Core.IsValidObj(tex) then
+                            if Core.IsValidObj(MapUI.NativeBeltsImg) then
+                                pcall(function()
+                                    if MapUI.NativeBeltsImg.SetBrushResourceObject then MapUI.NativeBeltsImg:SetBrushResourceObject(nil) end
+                                    MapUI.NativeBeltsImg:SetVisibility(1)
+                                end)
+                            end
+                            MapUI.NativeBeltsTex = nil
+                            return
+                        end
+                        if not Core.IsValidObj(MapUI.NativeBeltsImg) then
+                            local img = CreateRawFast(PATHS.ImageClass, outer)
+                            if Core.IsValidObj(img) then
+                                pcall(function() img:SetVisibility(3) end)
+                                local sl = MapUI.MapCanvas:AddChildToCanvas(img)
+                                MapUI.NativeBeltsImg = img
+                                MapUI.NativeBeltsSlot = sl
+                            end
+                        end
+                        if Core.IsValidObj(MapUI.NativeBeltsImg) and Core.IsValidObj(MapUI.NativeBeltsSlot) then
+                            local bx, by = WorldToBaseCanvas(minX, minY)
+                            local bw, bh = spanW * BASE_PX_PER_CM, spanH * BASE_PX_PER_CM
+                            pcall(function()
+                                if MapUI.NativeBeltsImg.SetBrushResourceObject then MapUI.NativeBeltsImg:SetBrushResourceObject(tex) end
+                                MapUI.NativeBeltsImg:SetVisibility(3)
+                                SetCanvasSlot(MapUI.NativeBeltsSlot, bx, by, bw, bh, 0.0, 0.0, 4)
+                            end)
+                            MapUI.NativeBeltsTex = tex
+                            if Core.IsValidObj(MapUI.MapInvBox) and MapUI.MapInvBox.InvalidateLayoutAndVolatility then
+                                pcall(function() MapUI.MapInvBox:InvalidateLayoutAndVolatility() end)
+                            end
+                            Core.Log(string.format("[StationMapNative] Belts+Links+Ports C++=%.1fms import=%.1fms belts=%d links=%d ports=%d %s",
+                                cppMs or 0.0, impMs or 0.0, #bList, #lList, #pList, Perf.Prof.GetFpsStr()))
+                        end
+                    end
+                )
+            end
             local portHalfCm = 32.0
             local nextPortId = 0
             local rtPumpRunning = false
@@ -5060,10 +5131,18 @@ RefreshStationMapCanvas = function(machinesOnly)
 
             local function removeMachineRT(mAddr)
                 rtFloor.RemoveMachine(mAddr)
+                if useNativeBelts then
+                    if nativeBeltsByAddr[mAddr] then nativeBeltsByAddr[mAddr] = nil; nativeBeltsDirty = true end
+                    if nativePortsByAddr[mAddr] then nativePortsByAddr[mAddr] = nil; nativeBeltsDirty = true end
+                end
                 local pKeys = ugKeysByAddr[mAddr]
                 if pKeys then
                     for _, pk in ipairs(pKeys) do
-                        rtFloor.RemoveUndergroundLink(pk, ugLinkByKey[pk])
+                        if useNativeBelts then
+                            if nativeLinksByKey[pk] then nativeLinksByKey[pk] = nil; nativeBeltsDirty = true end
+                        else
+                            rtFloor.RemoveUndergroundLink(pk, ugLinkByKey[pk])
+                        end
                         ugLinkByKey[pk] = nil
                         seenUndergroundPairs[pk] = nil
                     end
@@ -5207,7 +5286,12 @@ RefreshStationMapCanvas = function(machinesOnly)
                             ugKeysByAddr[uInfo.pairAddr] = ugKeysByAddr[uInfo.pairAddr] or {}
                             table.insert(ugKeysByAddr[uInfo.pairAddr], pKey)
                         end
-                        rtFloor.AddUndergroundLink(pKey, linkEntry, deferDirty)
+                        if useNativeBelts then
+                            nativeLinksByKey[pKey] = { x1 = x1, y1 = y1, x2 = x2, y2 = y2, tier = (sprite and sprite.tier) or 1 }
+                            nativeBeltsDirty = true
+                        else
+                            rtFloor.AddUndergroundLink(pKey, linkEntry, deferDirty)
+                        end
                     end
                     if not (uInfo.pairAddr and presentAddrs[uInfo.pairAddr]) then
                         drawExitPair = true
@@ -5262,7 +5346,27 @@ RefreshStationMapCanvas = function(machinesOnly)
                     pairX = recEntry.pairX,
                     pairY = recEntry.pairY,
                 }
-                rtFloor.UpsertMachine(mAddr, drawEntry, portList, deferDirty, inPlaceAdditive)
+                if useNativeBelts then
+                    if #portList > 0 then
+                        nativePortsByAddr[mAddr] = portList
+                        nativeBeltsDirty = true
+                    end
+                    if cat == "Conveyor" then
+                        nativeBeltsByAddr[mAddr] = {
+                            x = mwx, y = mwy,
+                            w = rx * CELL_CM, h = ry * CELL_CM,
+                            yaw = myaw,
+                            tier = (sprite and sprite.tier) or 1,
+                        }
+                        nativeBeltsDirty = true
+                        if inPlaceAdditive then flushNativeBelts() end
+                        return
+                    end
+                    rtFloor.UpsertMachine(mAddr, drawEntry, {}, deferDirty, inPlaceAdditive)
+                    if inPlaceAdditive and nativeBeltsDirty then flushNativeBelts() end
+                else
+                    rtFloor.UpsertMachine(mAddr, drawEntry, portList, deferDirty, inPlaceAdditive)
+                end
             end
 
             local function logRTFloorDone()
@@ -5318,9 +5422,14 @@ RefreshStationMapCanvas = function(machinesOnly)
                         end
                     end
                     Perf.Prof.NoteEvent(string.format("RT_Idx(%d,%.1fms)", indexed, (os.clock() - tIdx0) * 1000.0))
-                    if idxCursor > #toIndexQueue and not rtWallsFlushed then
-                        rtWallsFlushed = true
-                        rtFloor.MarkAllTilesDirtySorted(ViewTransform.cx, ViewTransform.cy)
+                    if idxCursor > #toIndexQueue then
+                        if not rtWallsFlushed then
+                            rtWallsFlushed = true
+                            rtFloor.MarkAllTilesDirtySorted(ViewTransform.cx, ViewTransform.cy)
+                        end
+                        if useNativeBelts and nativeBeltsDirty then
+                            flushNativeBelts()
+                        end
                     end
                     rtDrawCount = rtDrawCount + 1
                     ExecuteInGameThreadAfterFrames(1, pumpRT)
@@ -5441,6 +5550,9 @@ RefreshStationMapCanvas = function(machinesOnly)
                         RefreshDynamicOverlay()
                     end
                     if removedCount > 0 or addedCount > 0 then
+                        if useNativeBelts and addedCount == 0 and nativeBeltsDirty then
+                            flushNativeBelts()
+                        end
                         startRTPump()
                         if RevalidatePendingChanges then
                             RevalidatePendingChanges(false)
@@ -7232,11 +7344,16 @@ local function HandleMapLeftClick(mx, my, isShift)
             Perf.Prof.NoteEvent(string.format("CommitPaste(%d,%.1fms)", #staged, commitMs))
             Core.Log(string.format("[StationMapProf] PasteCommit staged=%d skipped=%d replaced=%d totalPending=%d commit=%.1fms %s",
                 #staged, skippedBlocked, replacedGhostCount, #PendingGhosts, commitMs, Perf.Prof.GetFpsStr()))
-            AppendGhostsToSelectionCanvas(staged, function()
-                if IsMapOpen() and SelectedFloorIdx == pasteFloorIdx then
-                    RefreshSelectionLayer(true)
-                end
-            end)
+            if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
+                Perf.RefreshNativeOverlay()
+                UpdateStatusBanner()
+            else
+                AppendGhostsToSelectionCanvas(staged, function()
+                    if IsMapOpen() and SelectedFloorIdx == pasteFloorIdx then
+                        RefreshSelectionLayer(true)
+                    end
+                end)
+            end
             ExecuteInGameThreadAfterFrames(1, function()
                 if IsMapOpen() then UpdateActionBar() end
             end)
