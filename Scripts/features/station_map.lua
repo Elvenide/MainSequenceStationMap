@@ -4676,7 +4676,14 @@ RefreshStationMapCanvas = function(machinesOnly)
                 if MapUI.NativeBeltsImg.SetBrushResourceObject then
                     MapUI.NativeBeltsImg:SetBrushResourceObject(nil)
                 end
+                MapUI.NativeBeltsImg:SetVisibility(1)
+                if MapUI.NativeBeltsImg.RemoveFromParent then
+                    MapUI.NativeBeltsImg:RemoveFromParent()
+                end
             end)
+            if Core.IsValidObj(MapUI.MachineInvBox) and MapUI.MachineInvBox.InvalidateLayoutAndVolatility then
+                pcall(function() MapUI.MachineInvBox:InvalidateLayoutAndVolatility() end)
+            end
         end
         MapUI.GridTileImg = nil
         MapUI.GridTileRT = nil
@@ -5260,6 +5267,9 @@ RefreshStationMapCanvas = function(machinesOnly)
                                     if MapUI.NativeBeltsImg.SetBrushResourceObject then MapUI.NativeBeltsImg:SetBrushResourceObject(nil) end
                                     MapUI.NativeBeltsImg:SetVisibility(1)
                                 end)
+                                if Core.IsValidObj(MapUI.MachineInvBox) and MapUI.MachineInvBox.InvalidateLayoutAndVolatility then
+                                    pcall(function() MapUI.MachineInvBox:InvalidateLayoutAndVolatility() end)
+                                end
                             end
                             MapUI.NativeBeltsTex = nil
                             return
