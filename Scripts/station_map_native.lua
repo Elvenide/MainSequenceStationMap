@@ -111,8 +111,10 @@ function Native.BuildFloorGeometry(floor)
         smoothWalls[i] = { cx = cx, cy = cy, w = w, h = h, angleDeg = ang }
     end
 
-    Core.Log(string.format("[StationMapNative] BuildFloorGeometry C++ took=%.2fms rects=%d pads=%d walls=%d",
-        (os.clock() - t0) * 1000.0, nF, nP, nW))
+    if Core.DEBUG_DIAG then
+        Core.Log(string.format("[StationMapNative] BuildFloorGeometry C++ took=%.2fms rects=%d pads=%d walls=%d",
+            (os.clock() - t0) * 1000.0, nF, nP, nW))
+    end
 
     return {
         floorRects = floorRects,
@@ -407,8 +409,10 @@ function Native.RenderFloorBaseTiledAsync(worldCtx, floorGeom, gridOriginX, grid
         if #inFlight > 0 or #readyQueue > 0 or nextIdx <= totalTiles then
             ExecuteInGameThreadAfterFrames(1, pollAll)
         else
-            Core.Log(string.format("[StationMapNative] FloorBaseTiled done: tiles=%d px=%d (%.0f px/cell) wall=%.0fms",
-                totalTiles, TILE_PX, PX_PER_CM * 100.0, (os.clock() - tAll0) * 1000.0))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapNative] FloorBaseTiled done: tiles=%d px=%d (%.0f px/cell) wall=%.0fms",
+                    totalTiles, TILE_PX, PX_PER_CM * 100.0, (os.clock() - tAll0) * 1000.0))
+            end
         end
     end
 
@@ -449,8 +453,10 @@ function Native.ReadWallColliders(dataAddr, num, inverted, excludeIdSet)
             ex = (maxX - minX) * 0.5, ey = (maxY - minY) * 0.5,
         }
     end
-    Core.Log(string.format("[StationMapNative] ReadWallColliders C++ %d->%d took=%.2fms",
-        num, nW, (os.clock() - t0) * 1000.0))
+    if Core.DEBUG_DIAG then
+        Core.Log(string.format("[StationMapNative] ReadWallColliders C++ %d->%d took=%.2fms",
+            num, nW, (os.clock() - t0) * 1000.0))
+    end
     return out
 end
 

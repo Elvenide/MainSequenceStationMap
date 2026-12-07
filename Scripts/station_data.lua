@@ -1151,7 +1151,7 @@ function StationData.GetPlatformConnectors(platform)
             local up = actor:GetActorUpVector()
             if fw and type(fw.X) == "number" then fx, fy, fz = fw.X, fw.Y or 0.0, fw.Z or 0.0 end
             if up and type(up.X) == "number" then ux, uy, uz = up.X, up.Y or 0.0, up.Z or 1.0 end
-            -- UE left-handed +Y = +Z x +X (avoids GetActorRightVector / K2_GetComponentLocation 0x18 crashes per learning.md §6)
+            -- UE left-handed +Y = +Z x +X (avoids GetActorRightVector / K2_GetComponentLocation 0x18 crashes per learning.md Â§6)
             local crx = uy * fz - uz * fy
             local cry = uz * fx - ux * fz
             local crz = ux * fy - uy * fx
@@ -1210,7 +1210,7 @@ function StationData.GetStationFrameTransform(station)
         if fw and type(fw.X) == "number" then fx, fy, fz = fw.X, fw.Y or 0.0, fw.Z or 0.0 end
         local up = act:GetActorUpVector()
         if up and type(up.X) == "number" then ux, uy, uz = up.X, up.Y or 0.0, up.Z or 1.0 end
-        -- Compute Right = Up x Forward (UE left-handed +Y = +Z x +X); avoids act:GetActorRightVector() 0x18 crash (learning.md §6)
+        -- Compute Right = Up x Forward (UE left-handed +Y = +Z x +X); avoids act:GetActorRightVector() 0x18 crash (learning.md Â§6)
         local crx = uy * fz - uz * fy
         local cry = uz * fx - ux * fz
         local crz = ux * fy - uy * fx
@@ -1272,7 +1272,7 @@ function StationData.GetMachineWorldPosAndYaw(machine, fallbackBounds, xform)
 
     local okL, loc = pcall(function() return machine.Location end)
     if okL and loc then
-        -- machine.Location is station-local PVector in meters (learning.md §1) -> convert to cm
+        -- machine.Location is station-local PVector in meters (learning.md Â§1) -> convert to cm
         local lx, ly, lz = Core.GetFPVector(loc)
         lx, ly, lz = lx * 100.0, ly * 100.0, lz * 100.0
         if xform and xform.hasActor then
@@ -1333,7 +1333,7 @@ local function GetMachineLocalPosAndYaw(machine, xform)
 
     local okL, loc = pcall(readMachineLocationProp, machine)
     if okL and loc then
-        -- machine.Location is station-local PVector in meters (learning.md §1) -> convert to cm
+        -- machine.Location is station-local PVector in meters (learning.md Â§1) -> convert to cm
         local x, y, z = Core.GetFPVector(loc)
         local lx, ly, lz = x * 100.0, y * 100.0, z * 100.0
         local okYaw, lyaw = pcall(readMachineGridYaw, machine)
@@ -2107,9 +2107,11 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
         local tS5 = os.clock()
         finalizeFloorsAndOrigin()
         local tS6 = os.clock()
-        Core.Log(string.format("[StationMapProf] ScanSync total=%.1fms xform=%.1fms plats=%.1fms(%d) machList=%.1fms(%d) elev=%.1fms platBounds=%.1fms finalize=%.1fms",
-            (tS6 - tS0) * 1000.0, (tS1 - tS0) * 1000.0, (tS2 - tS1) * 1000.0, #plats,
-            (tS3 - tS2) * 1000.0, totalM, (tS4 - tS3) * 1000.0, (tS5 - tS4) * 1000.0, (tS6 - tS5) * 1000.0))
+        if Core.DEBUG_DIAG then
+            Core.Log(string.format("[StationMapProf] ScanSync total=%.1fms xform=%.1fms plats=%.1fms(%d) machList=%.1fms(%d) elev=%.1fms platBounds=%.1fms finalize=%.1fms",
+                (tS6 - tS0) * 1000.0, (tS1 - tS0) * 1000.0, (tS2 - tS1) * 1000.0, #plats,
+                (tS3 - tS2) * 1000.0, totalM, (tS4 - tS3) * 1000.0, (tS5 - tS4) * 1000.0, (tS6 - tS5) * 1000.0))
+        end
     end
 
     local function initWallExtraction()
@@ -2159,7 +2161,9 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
         local function logSlowTick()
             local ms = (os.clock() - tTick0) * 1000.0
             if ms > 10.0 then
-                Core.Log(string.format("[StationMapProf] ScanAsyncSLOW phase=%s took=%.1fms", tostring(phaseAtStart), ms))
+                if Core.DEBUG_DIAG then
+                    Core.Log(string.format("[StationMapProf] ScanAsyncSLOW phase=%s took=%.1fms", tostring(phaseAtStart), ms))
+                end
             end
         end
 
@@ -2368,8 +2372,10 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
                                 end
                             end
                             asyncProf.wallInitMs = (os.clock() - tTick0) * 1000.0
-                            Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallCpp=%d->%d(%.1fms)",
-                                totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs, num, #extracted, asyncProf.wallInitMs))
+                            if Core.DEBUG_DIAG then
+                                Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallCpp=%d->%d(%.1fms)",
+                                    totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs, num, #extracted, asyncProf.wallInitMs))
+                            end
                             nativeReadOk = true
                         end
                     end
@@ -2384,8 +2390,10 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
             asyncProf.wallInitMs = (os.clock() - tTick0) * 1000.0
             logSlowTick()
             if not wallState then
-                Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallInit=%.1fms(cached) walls=0",
-                    totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs, asyncProf.wallInitMs))
+                if Core.DEBUG_DIAG then
+                    Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallInit=%.1fms(cached) walls=0",
+                        totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs, asyncProf.wallInitMs))
+                end
                 finishAsyncBuild()
                 return
             end
@@ -2458,9 +2466,11 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
                 end
             end
             local wallFinMs = (os.clock() - tWFin0) * 1000.0
-            Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallInit=%.1fms wallScan=%d->%d(slices=%d total=%.1fms max=%.1fms merge=%.1fms)",
-                totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs,
-                asyncProf.wallInitMs, ws.num, #extractedWalls, asyncProf.wallSlices, asyncProf.wallMs, asyncProf.wallMaxMs, wallFinMs))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallInit=%.1fms wallScan=%d->%d(slices=%d total=%.1fms max=%.1fms merge=%.1fms)",
+                    totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs,
+                    asyncProf.wallInitMs, ws.num, #extractedWalls, asyncProf.wallSlices, asyncProf.wallMs, asyncProf.wallMaxMs, wallFinMs))
+            end
             finishAsyncBuild()
         end
     end
@@ -4033,7 +4043,7 @@ function StationData.GetMachineFootprintCells(machine, buildableOpt)
                 StationData.ForEachArray(compsRaw, function(_, elem)
                     local c = Core.UnwrapArrayElem(elem)
                     if Core.IsValidObj(c) and c.StaticMesh and c.StaticMesh.ExtendedBounds then
-                        -- Never call c:IsVisible() or c.StaticMesh:GetFName() (UE4SS 0x18 crash triggers; learning.md §6)
+                        -- Never call c:IsVisible() or c.StaticMesh:GetFName() (UE4SS 0x18 crash triggers; learning.md Â§6)
                         local hidden = (c.bHiddenInGame == true)
                         local compName = ""
                         pcall(function() compName = c:GetFName():ToString() end)

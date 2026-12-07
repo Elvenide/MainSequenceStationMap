@@ -1008,8 +1008,10 @@ function RT.CreateFloorRenderer(opts)
         stats.slices = stats.slices + 1
         if elapsedMs > stats.maxSliceMs then stats.maxSliceMs = elapsedMs end
         if elapsedMs >= 6.0 then
-            Core.Log(string.format("[StationMapProf] RT_TILE_SLOW tile=%s elapsed=%.1fms end=%.1fms phase=%d dirtyQ=%d renderedBefore=%s",
-                tostring(t.key), elapsedMs, (te1 - te0) * 1000.0, ds.phase, #dirtyList, tostring(t.hasRenderedOnce)))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] RT_TILE_SLOW tile=%s elapsed=%.1fms end=%.1fms phase=%d dirtyQ=%d renderedBefore=%s",
+                    tostring(t.key), elapsedMs, (te1 - te0) * 1000.0, ds.phase, #dirtyList, tostring(t.hasRenderedOnce)))
+            end
         end
 
         if ds.phase >= 7 then
@@ -2084,8 +2086,10 @@ function RT.BuildFloorGeometryAsync(floor, onDone, isCancelled)
     local st = CreateFloorGeometryState(floor)
     local initMs = (os.clock() - tInit0) * 1000.0
     if st.done then
-        Core.Log(string.format("[StationMapProf] GeomAsyncDone init=%.1fms slices=0 rects=%d pads=%d walls=%d",
-            initMs, #(st.result.floorRects or {}), #(st.result.openPads or {}), #(st.result.walls or {})))
+        if Core.DEBUG_DIAG then
+            Core.Log(string.format("[StationMapProf] GeomAsyncDone init=%.1fms slices=0 rects=%d pads=%d walls=%d",
+                initMs, #(st.result.floorRects or {}), #(st.result.openPads or {}), #(st.result.walls or {})))
+        end
         if type(onDone) == "function" then onDone(st.result) end
         return
     end
@@ -2099,8 +2103,10 @@ function RT.BuildFloorGeometryAsync(floor, onDone, isCancelled)
         totalMs = totalMs + sms
         if sms > maxSliceMs then maxSliceMs = sms end
         if finished then
-            Core.Log(string.format("[StationMapProf] GeomAsyncDone init=%.1fms slices=%d total=%.1fms maxSlice=%.1fms rects=%d pads=%d walls=%d",
-                initMs, slices, totalMs, maxSliceMs, #(res.floorRects or {}), #(res.openPads or {}), #(res.walls or {})))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] GeomAsyncDone init=%.1fms slices=%d total=%.1fms maxSlice=%.1fms rects=%d pads=%d walls=%d",
+                    initMs, slices, totalMs, maxSliceMs, #(res.floorRects or {}), #(res.openPads or {}), #(res.walls or {})))
+            end
             if type(onDone) == "function" then onDone(res) end
         else
             ExecuteInGameThreadAfterFrames(1, pump)

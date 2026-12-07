@@ -299,9 +299,11 @@ function Perf.Prof.OnTickEnd(tStart, modeStr, ghostCount)
         local selW, prevW = P.GetCanvasCounts()
         local prevStr = (#P.prevEvents > 0) and table.concat(P.prevEvents, ";") or "none"
         local curStr = (#P.curEvents > 0) and table.concat(P.curEvents, ";") or "none"
-        Core.Log(string.format("[StationMapProf] HITCH dt=%.1fms (%.1ffps) tickLua=%.1fms prev=[%s] cur=[%s] pumps=[%s] mode=%s ghosts=%d selW=%d prevW=%d",
-            dtMs, 1000.0 / math.max(0.1, dtMs), tickLuaMs, prevStr, curStr, P.ActivePumpsStr(),
-            tostring(modeStr or "?"), ghostCount or 0, selW, prevW))
+        if Core.DEBUG_DIAG then
+            Core.Log(string.format("[StationMapProf] HITCH dt=%.1fms (%.1ffps) tickLua=%.1fms prev=[%s] cur=[%s] pumps=[%s] mode=%s ghosts=%d selW=%d prevW=%d",
+                dtMs, 1000.0 / math.max(0.1, dtMs), tickLuaMs, prevStr, curStr, P.ActivePumpsStr(),
+                tostring(modeStr or "?"), ghostCount or 0, selW, prevW))
+        end
     end
 
     if (now - P.winStart) >= 1.0 and P.winFrames > 0 then
@@ -311,9 +313,11 @@ function Perf.Prof.OnTickEnd(tStart, modeStr, ghostCount)
         local hasPumps = (next(P.activePumps) ~= nil)
         if avgFps < 55.0 or P.winMaxDt >= 22.0 or P.winHadActivity or hasPumps then
             local selW, prevW = P.GetCanvasCounts()
-            Core.Log(string.format("[StationMapProf] FPS avg=%.1f min=%.1f worstDt=%.1fms worstTickLua=%.1fms frames=%d mode=%s ghosts=%d selW=%d prevW=%d pumps=[%s]",
-                avgFps, minFps, P.winMaxDt, P.winMaxLua, P.winFrames,
-                tostring(modeStr or "?"), ghostCount or 0, selW, prevW, P.ActivePumpsStr()))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] FPS avg=%.1f min=%.1f worstDt=%.1fms worstTickLua=%.1fms frames=%d mode=%s ghosts=%d selW=%d prevW=%d pumps=[%s]",
+                    avgFps, minFps, P.winMaxDt, P.winMaxLua, P.winFrames,
+                    tostring(modeStr or "?"), ghostCount or 0, selW, prevW, P.ActivePumpsStr()))
+            end
         end
         P.winStart = now
         P.winFrames = 0
@@ -3119,18 +3123,18 @@ end
 
 local REPLACE_ICON_COL = { R = 0.85, G = 0.97, B = 1.00, A = 0.98 }
 local function DrawReplaceIcon(outer, canvas, cx, cy, pxW, pxH, zOrder, outWidgets)
-    -- Crisp opposing horizontal swap arrows (⇄) centered on the blue replace ghost
+    -- Crisp opposing horizontal swap arrows (â‡„) centered on the blue replace ghost
     local dim = math.max(12.0, math.min(pxW, pxH) * 0.44)
     local barLen = dim * 0.72
     local thick = math.max(2.0, dim * 0.14)
     local offY = dim * 0.24
     local tipLen = math.max(4.5, dim * 0.30)
 
-    -- Top arrow pointing RIGHT (→)
+    -- Top arrow pointing RIGHT (â†’)
     local b1 = AddBorderFast(outer, canvas, cx - dim * 0.04, cy - offY, barLen, thick, REPLACE_ICON_COL, zOrder)
     if outWidgets and b1 then outWidgets[#outWidgets + 1] = b1 end
     AddMiniChevronAt(outer, canvas, cx + barLen * 0.42, cy - offY, tipLen, thick, 0.0, REPLACE_ICON_COL, zOrder, outWidgets)
-    -- Bottom arrow pointing LEFT (←)
+    -- Bottom arrow pointing LEFT (â†)
     local b2 = AddBorderFast(outer, canvas, cx + dim * 0.04, cy + offY, barLen, thick, REPLACE_ICON_COL, zOrder)
     if outWidgets and b2 then outWidgets[#outWidgets + 1] = b2 end
     AddMiniChevronAt(outer, canvas, cx - barLen * 0.42, cy + offY, tipLen, thick, 180.0, REPLACE_ICON_COL, zOrder, outWidgets)
@@ -3177,7 +3181,7 @@ UpdateStatusBanner = function(textOverride)
     if Core.IsValidObj(MapUI.ModePillWrap) and Core.IsValidObj(MapUI.ModePillText) then
         local modeMsg = textOverride
         if not modeMsg and InteractionMode == "Paste" then
-            modeMsg = string.format("Pasting %d  (%d°)", #Clipboard, PendingRotationDeg)
+            modeMsg = string.format("Pasting %d  (%dÂ°)", #Clipboard, PendingRotationDeg)
         end
         pcall(function()
             if modeMsg and modeMsg ~= "" then
@@ -3338,7 +3342,7 @@ local function RefreshModificationCostPanel(summary, freshPC)
                 amtStr = string.format("%dx", entry.net)
                 amtCol = COST_TXT_REFUND
             elseif isCreative then
-                amtStr = string.format("∞/%dx", entry.net)
+                amtStr = string.format("âˆž/%dx", entry.net)
                 amtCol = COST_TXT_OK
             else
                 amtStr = string.format("%d/%dx", entry.have, entry.net)
@@ -3386,8 +3390,10 @@ UpdateActionBar = function(force)
     if pendingN > 0 or ((tAct2 - tAct0) * 1000.0) >= 2.0 then
         local totMs = (tAct2 - tAct0) * 1000.0
         Perf.Prof.NoteEvent(string.format("ActionBar(%.1fms)", totMs))
-        Core.Log(string.format("[StationMapProf] UpdateActionBar total=%.1fms mat=%.1fms costUI=%.1fms ghosts=%d dels=%d entries=%d %s",
-            totMs, (tAct1 - tAct0) * 1000.0, (tAct2 - tAct1) * 1000.0, #PendingGhosts, delCount, #(matSummary.entries or {}), Perf.Prof.GetFpsStr()))
+        if Core.DEBUG_DIAG then
+            Core.Log(string.format("[StationMapProf] UpdateActionBar total=%.1fms mat=%.1fms costUI=%.1fms ghosts=%d dels=%d entries=%d %s",
+                totMs, (tAct1 - tAct0) * 1000.0, (tAct2 - tAct1) * 1000.0, #PendingGhosts, delCount, #(matSummary.entries or {}), Perf.Prof.GetFpsStr()))
+        end
     end
 
     if Core.IsValidObj(MapUI.ValidationBox) then
@@ -3874,8 +3880,10 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
                         else
                             Perf.Prof.SetPump("ghostPreview", false)
                             local _, prevW = Perf.Prof.GetCanvasCounts()
-                            Core.Log(string.format("[StationMapProf] GhostPreviewDone items=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms prevW=%d",
-                                totalP, pTicks, pTotalMs, pMaxMs, (os.clock() - pWall0) * 1000.0, pWorstDt, prevW))
+                            if Core.DEBUG_DIAG then
+                                Core.Log(string.format("[StationMapProf] GhostPreviewDone items=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms prevW=%d",
+                                    totalP, pTicks, pTotalMs, pMaxMs, (os.clock() - pWall0) * 1000.0, pWorstDt, prevW))
+                            end
                         end
                     end
                     pumpGhostPreview()
@@ -4276,8 +4284,10 @@ function Perf.RefreshNativeOverlay(onDone)
             end
             syncPooledGhostIcons(ghostIconEntries)
             Perf.InvalidateSelectionCache()
-            Core.Log(string.format("[StationMapNative] Overlay C++=%.1fms import=%.1fms dels=%d ghosts=%d icons=%d sel=%d %s",
-                cppMs or 0.0, impMs or 0.0, #delItems, #ghostItems, #ghostIconEntries, #selItems, Perf.Prof.GetFpsStr()))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapNative] Overlay C++=%.1fms import=%.1fms dels=%d ghosts=%d icons=%d sel=%d %s",
+                    cppMs or 0.0, impMs or 0.0, #delItems, #ghostItems, #ghostIconEntries, #selItems, Perf.Prof.GetFpsStr()))
+            end
             if type(onDone) == "function" then onDone() end
         end
     )
@@ -4368,8 +4378,10 @@ function Perf.AddDeleteWidgets(newDeletes)
         else
             Perf.Prof.SetPump("addDeletes", false)
             local selW = select(1, Perf.Prof.GetCanvasCounts())
-            Core.Log(string.format("[StationMapProf] AddDeletesDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d compact=%s",
-                totalD, dTicks, dTotalMs, dMaxMs, (os.clock() - dWall0) * 1000.0, dWorstDt, selW, tostring(compactDel)))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] AddDeletesDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d compact=%s",
+                    totalD, dTicks, dTotalMs, dMaxMs, (os.clock() - dWall0) * 1000.0, dWorstDt, selW, tostring(compactDel)))
+            end
         end
     end
     pumpAddDel()
@@ -4433,8 +4445,10 @@ local function AppendGhostsToSelectionCanvas(newGhosts, onDone)
         else
             Perf.Prof.SetPump("appendGhosts", false)
             local selW = select(1, Perf.Prof.GetCanvasCounts())
-            Core.Log(string.format("[StationMapProf] AppendGhostsDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d compact=%s",
-                totalG, gTicks, gTotalMs, gMaxMs, (os.clock() - gWall0) * 1000.0, gWorstDt, selW, tostring(compactGhosts)))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] AppendGhostsDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d compact=%s",
+                    totalG, gTicks, gTotalMs, gMaxMs, (os.clock() - gWall0) * 1000.0, gWorstDt, selW, tostring(compactGhosts)))
+            end
             if type(onDone) == "function" then
                 onDone()
             end
@@ -4536,8 +4550,10 @@ local function RefreshSelectionLayer(selectionOnly)
                 Perf.Prof.SetPump("selOnly", false)
                 if #selList > 5 or sTotalMs >= 2.0 then
                     local selW = select(1, Perf.Prof.GetCanvasCounts())
-                    Core.Log(string.format("[StationMapProf] SelOnlyDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d",
-                        #selList, sTicks, sTotalMs, sMaxMs, (os.clock() - sWall0) * 1000.0, sWorstDt, selW))
+                    if Core.DEBUG_DIAG then
+                        Core.Log(string.format("[StationMapProf] SelOnlyDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d",
+                            #selList, sTicks, sTotalMs, sMaxMs, (os.clock() - sWall0) * 1000.0, sWorstDt, selW))
+                    end
                 end
             end
         end
@@ -4911,7 +4927,9 @@ RefreshStationMapCanvas = function(machinesOnly)
                         LastGridZoomRatio = ViewTransform.scale / BASE_PX_PER_CM
                         tiledGridOk = true
                     else
-                        Core.Log(string.format("[StationMapProf] TiledGrid fallback ok=%s res=%s", tostring(okSetup), tostring(setupRes)))
+                        if Core.DEBUG_DIAG then
+                            Core.Log(string.format("[StationMapProf] TiledGrid fallback ok=%s res=%s", tostring(okSetup), tostring(setupRes)))
+                        end
                         pcall(function() gridImg:RemoveFromParent() end)
                     end
                 end
@@ -5297,8 +5315,10 @@ RefreshStationMapCanvas = function(machinesOnly)
                             if Core.IsValidObj(MapUI.MachineInvBox) and MapUI.MachineInvBox.InvalidateLayoutAndVolatility then
                                 pcall(function() MapUI.MachineInvBox:InvalidateLayoutAndVolatility() end)
                             end
-                            Core.Log(string.format("[StationMapNative] Belts+Links+Ports C++=%.1fms import=%.1fms belts=%d links=%d ports=%d %s",
-                                cppMs or 0.0, impMs or 0.0, #bList, #lList, #pList, Perf.Prof.GetFpsStr()))
+                            if Core.DEBUG_DIAG then
+                                Core.Log(string.format("[StationMapNative] Belts+Links+Ports C++=%.1fms import=%.1fms belts=%d links=%d ports=%d %s",
+                                    cppMs or 0.0, impMs or 0.0, #bList, #lList, #pList, Perf.Prof.GetFpsStr()))
+                            end
                         end
                     end
                 )
@@ -5669,7 +5689,7 @@ RefreshStationMapCanvas = function(machinesOnly)
                 local allMachines = StationData.GetAllStationMachines(CurrentStation, curFl.platforms, CurrentWalkFrame) or {}
 
                 -- Fast O(N) address-only diff: stationary machines never move, so we reuse knownByAddr
-                -- and skip machines already known on other floors — ONLY calling GetMachineLocalPosAndYaw
+                -- and skip machines already known on other floors â€” ONLY calling GetMachineLocalPosAndYaw
                 -- on genuinely NEW machines! (Turns a 1,892-machine multi-second scan into <2ms!)
                 local otherFloorAddrs = {}
                 for fIdx, fl in ipairs(CurrentFloors) do
@@ -6498,10 +6518,12 @@ RefreshStationMapCanvas = function(machinesOnly)
     RefreshSelectionLayer()
     ApplyViewTransform()
     RefreshDynamicOverlay()
-    Core.Log(string.format("[StationMapProf] RefreshCanvasDone total=%.1fms preRT=%.1fms(grid=%.1fms tiled=%s geom=%.1fms rects=%.1fms) addWalls=%.1fms machinesOnly=%s floor=%d walls=%d mach=%d %s",
-        (os.clock() - tRC0) * 1000.0, rcTimings.preRT or 0.0, rcTimings.grid or 0.0, tostring(rcTimings.tiledGrid), rcTimings.geom or 0.0, rcTimings.rects or 0.0,
-        rcTimings.addWalls or 0.0, tostring(machinesOnly == true), SelectedFloorIdx,
-        (floor and floor.walls and #floor.walls) or 0, (floor and floor.machines and #floor.machines) or 0, Perf.Prof.GetFpsStr()))
+    if Core.DEBUG_DIAG then
+        Core.Log(string.format("[StationMapProf] RefreshCanvasDone total=%.1fms preRT=%.1fms(grid=%.1fms tiled=%s geom=%.1fms rects=%.1fms) addWalls=%.1fms machinesOnly=%s floor=%d walls=%d mach=%d %s",
+            (os.clock() - tRC0) * 1000.0, rcTimings.preRT or 0.0, rcTimings.grid or 0.0, tostring(rcTimings.tiledGrid), rcTimings.geom or 0.0, rcTimings.rects or 0.0,
+            rcTimings.addWalls or 0.0, tostring(machinesOnly == true), SelectedFloorIdx,
+            (floor and floor.walls and #floor.walls) or 0, (floor and floor.machines and #floor.machines) or 0, Perf.Prof.GetFpsStr()))
+    end
 end
 
 --------------------------------------------------------------------------------
@@ -6812,8 +6834,10 @@ local function CopySelectedMachines()
         RefreshDynamicOverlay()
         local wallMs = (os.clock() - tCopy0) * 1000.0
         Perf.Prof.NoteEvent(string.format("Copy(%d,%.1fms)", #Clipboard, luaTotalMs))
-        Core.Log(string.format("[StationMapProf] Copy count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms %s",
-            #Clipboard, slices, luaTotalMs, maxSliceMs, wallMs, Perf.Prof.GetFpsStr()))
+        if Core.DEBUG_DIAG then
+            Core.Log(string.format("[StationMapProf] Copy count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms %s",
+                #Clipboard, slices, luaTotalMs, maxSliceMs, wallMs, Perf.Prof.GetFpsStr()))
+        end
     end
 
     if totalList <= 20 then
@@ -7569,8 +7593,10 @@ local function HandleMapLeftClick(mx, my, isShift)
             end
             local commitMs = (os.clock() - tCommit0) * 1000.0
             Perf.Prof.NoteEvent(string.format("CommitPaste(%d,%.1fms)", #staged, commitMs))
-            Core.Log(string.format("[StationMapProf] PasteCommit staged=%d skipped=%d replaced=%d totalPending=%d commit=%.1fms %s",
-                #staged, skippedBlocked, replacedGhostCount, #PendingGhosts, commitMs, Perf.Prof.GetFpsStr()))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] PasteCommit staged=%d skipped=%d replaced=%d totalPending=%d commit=%.1fms %s",
+                    #staged, skippedBlocked, replacedGhostCount, #PendingGhosts, commitMs, Perf.Prof.GetFpsStr()))
+            end
             if Perf.Native and Perf.Native.IsAvailable and Perf.Native.IsAvailable() then
                 Perf.RefreshNativeOverlay()
                 UpdateStatusBanner()
@@ -7590,16 +7616,20 @@ local function HandleMapLeftClick(mx, my, isShift)
         end
 
         local pasteSetupMs = (os.clock() - tPasteClick0) * 1000.0
-        Core.Log(string.format("[StationMapProf] PasteClickStart clip=%d setup=%.1fms subPlats=%d subWalls=%d totalPending=%d %s",
-            totalC, pasteSetupMs, subPlats and #subPlats or 0, subWalls and #subWalls or 0, #PendingGhosts, Perf.Prof.GetFpsStr()))
+        if Core.DEBUG_DIAG then
+            Core.Log(string.format("[StationMapProf] PasteClickStart clip=%d setup=%.1fms subPlats=%d subWalls=%d totalPending=%d %s",
+                totalC, pasteSetupMs, subPlats and #subPlats or 0, subWalls and #subWalls or 0, #PendingGhosts, Perf.Prof.GetFpsStr()))
+        end
 
         if totalC <= 50 then
             local tVal0 = os.clock()
             for i = 1, totalC do
                 validateOnePasteItem(clipSnap[i])
             end
-            Core.Log(string.format("[StationMapProf] PasteValidateSync clip=%d took=%.1fms staged=%d skipped=%d %s",
-                totalC, (os.clock() - tVal0) * 1000.0, #staged, skippedBlocked, Perf.Prof.GetFpsStr()))
+            if Core.DEBUG_DIAG then
+                Core.Log(string.format("[StationMapProf] PasteValidateSync clip=%d took=%.1fms staged=%d skipped=%d %s",
+                    totalC, (os.clock() - tVal0) * 1000.0, #staged, skippedBlocked, Perf.Prof.GetFpsStr()))
+            end
             commitStagedPaste()
         else
             local vSlices, vTotalMs, vMaxMs, vWorstDt = 0, 0.0, 0.0, 0.0
@@ -7628,8 +7658,10 @@ local function HandleMapLeftClick(mx, my, isShift)
                     ExecuteInGameThreadAfterFrames(1, pumpPasteValidate)
                 else
                     Perf.Prof.SetPump("pasteValidate", false)
-                    Core.Log(string.format("[StationMapProf] PasteValidateAsync clip=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms staged=%d skipped=%d",
-                        totalC, vSlices, vTotalMs, vMaxMs, (os.clock() - vWall0) * 1000.0, vWorstDt, #staged, skippedBlocked))
+                    if Core.DEBUG_DIAG then
+                        Core.Log(string.format("[StationMapProf] PasteValidateAsync clip=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms staged=%d skipped=%d",
+                            totalC, vSlices, vTotalMs, vMaxMs, (os.clock() - vWall0) * 1000.0, vWorstDt, #staged, skippedBlocked))
+                    end
                     commitStagedPaste()
                 end
             end
@@ -8221,7 +8253,7 @@ end
 local function SetStationMapCursorMode(pc, win, active)
     if not Core.IsValidObj(pc) then return end
     if not active and Core.IsAnyWidgetClassVisible("WBP_MainMenu_C") then
-        -- Main Menu Cursor Preservation (learning.md §8): never hide cursor on the title screen
+        -- Main Menu Cursor Preservation (learning.md Â§8): never hide cursor on the title screen
         SavedCharInputEnabled = nil
         return
     end
@@ -9093,7 +9125,7 @@ local function OpenStationMap()
     local floorOuterVBox = Core.CreateRawWidget(PATHS.VerticalBoxClass, outer)
     local floorInnerVBox = Core.CreateRawWidget(PATHS.VerticalBoxClass, outer)
     local floorSlotsBox = Core.CreateRawWidget(PATHS.VerticalBoxClass, outer)
-    local floorUpWrap, floorUpBtn, floorUpText = CreateLabeledButton(win, pc, outer, "↑", 15, 60.0, 30.0, btnBgDark, COLORS.PlayerLocal, function()
+    local floorUpWrap, floorUpBtn, floorUpText = CreateLabeledButton(win, pc, outer, "â†‘", 15, 60.0, 30.0, btnBgDark, COLORS.PlayerLocal, function()
         ExecuteInGameThreadWithDelay(10, function()
             local total = #CurrentFloors
             if total > FLOOR_PAGE_SIZE and FloorPageTopIdx and FloorPageTopIdx < total then
@@ -9102,7 +9134,7 @@ local function OpenStationMap()
             end
         end)
     end)
-    local floorDownWrap, floorDownBtn, floorDownText = CreateLabeledButton(win, pc, outer, "↓", 15, 60.0, 30.0, btnBgDark, COLORS.PlayerLocal, function()
+    local floorDownWrap, floorDownBtn, floorDownText = CreateLabeledButton(win, pc, outer, "â†“", 15, 60.0, 30.0, btnBgDark, COLORS.PlayerLocal, function()
         ExecuteInGameThreadWithDelay(10, function()
             local minTop = math.min(#CurrentFloors, FLOOR_PAGE_SIZE)
             if FloorPageTopIdx and FloorPageTopIdx > minTop then
@@ -9422,11 +9454,13 @@ local function OpenStationMap()
         UpdateStatusBanner("Loading station layout...")
     end
     local t2 = os.clock()
-    Core.Log(string.format("[StationMapProf] OpenTiming ui=%.0fms scanSync=%.0fms canvas=%.0fms total=%.0fms async=%s floor=%d machines=%d walls=%d ports=%d",
-        (t0 - tOpenUI0) * 1000.0, (t1 - t0) * 1000.0, (t2 - t1) * 1000.0, (t2 - tOpenUI0) * 1000.0, tostring(isAsyncBuild),
-        SelectedFloorIdx, #RenderedMachines,
-        (CurrentFloors[SelectedFloorIdx] and CurrentFloors[SelectedFloorIdx].walls and #CurrentFloors[SelectedFloorIdx].walls) or 0,
-        #RenderedPorts))
+    if Core.DEBUG_DIAG then
+        Core.Log(string.format("[StationMapProf] OpenTiming ui=%.0fms scanSync=%.0fms canvas=%.0fms total=%.0fms async=%s floor=%d machines=%d walls=%d ports=%d",
+            (t0 - tOpenUI0) * 1000.0, (t1 - t0) * 1000.0, (t2 - t1) * 1000.0, (t2 - tOpenUI0) * 1000.0, tostring(isAsyncBuild),
+            SelectedFloorIdx, #RenderedMachines,
+            (CurrentFloors[SelectedFloorIdx] and CurrentFloors[SelectedFloorIdx].walls and #CurrentFloors[SelectedFloorIdx].walls) or 0,
+            #RenderedPorts))
+    end
     Perf.MeasureFrameTick = 0
     EnsureInputPoll()
 
