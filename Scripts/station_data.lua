@@ -2069,13 +2069,17 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
     local bgHasElevators = false
 
     if not isQuietBg then
+        local tS0 = os.clock()
         xform = StationData.GetStationFrameTransform(station)
+        local tS1 = os.clock()
         plats = StationData.GetStationPlatforms(station, walkFrame)
         if #plats == 0 and Core.IsValidObj(walkFrame) then
             plats = { walkFrame }
         end
+        local tS2 = os.clock()
         allMachines = StationData.GetAllStationMachines(station, plats, walkFrame)
         totalM = #allMachines
+        local tS3 = os.clock()
         elevStopLists = CollectElevatorStopLocalZs(station, allMachines, xform)
         local bestElevStops = nil
         for _, sl in ipairs(elevStopLists) do
@@ -2095,10 +2099,16 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
                 for _, sz in ipairs(sl) do ensureFloorForZ(sz) end
             end
         end
+        local tS4 = os.clock()
         for idx1, p in ipairs(plats) do
             processSinglePlatform(idx1, p, hasElevators)
         end
+        local tS5 = os.clock()
         finalizeFloorsAndOrigin()
+        local tS6 = os.clock()
+        Core.Log(string.format("[StationMapProf] ScanSync total=%.1fms xform=%.1fms plats=%.1fms(%d) machList=%.1fms(%d) elev=%.1fms platBounds=%.1fms finalize=%.1fms",
+            (tS6 - tS0) * 1000.0, (tS1 - tS0) * 1000.0, (tS2 - tS1) * 1000.0, #plats,
+            (tS3 - tS2) * 1000.0, totalM, (tS4 - tS3) * 1000.0, (tS5 - tS4) * 1000.0, (tS6 - tS5) * 1000.0))
     end
 
     local function initWallExtraction()
@@ -2135,6 +2145,11 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
         end
     end
 
+    local asyncProf = {
+        machSlices = 0, machMs = 0.0, machMaxMs = 0.0,
+        wallInitMs = 0.0,
+        wallSlices = 0, wallMs = 0.0, wallMaxMs = 0.0,
+    }
     local function pumpAsyncBuild()
         if myGen ~= AsyncFloorBuildGen then return end
         local tTick0 = os.clock()
@@ -2142,8 +2157,8 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
         local budgetEnd = tTick0 + frameBudget
         local function logSlowTick()
             local ms = (os.clock() - tTick0) * 1000.0
-            if ms > 15.0 then
-                Core.Log(string.format("[Perf] StationData.pumpAsyncBuild phase=%s took %.1fms", tostring(phaseAtStart), ms))
+            if ms > 10.0 then
+                Core.Log(string.format("[StationMapProf] ScanAsyncSLOW phase=%s took=%.1fms", tostring(phaseAtStart), ms))
             end
         end
 
@@ -2300,6 +2315,11 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
                     end
                 end
             end
+            local msTick = (os.clock() - tTick0) * 1000.0
+            asyncProf.machSlices = asyncProf.machSlices + 1
+            asyncProf.machMs = asyncProf.machMs + msTick
+            if msTick > asyncProf.machMaxMs then asyncProf.machMaxMs = msTick end
+            if msTick > 10.0 then logSlowTick() end
             if mIdx <= totalM then
                 ExecuteInGameThreadAfterFrames(frameStride, pumpAsyncBuild)
                 return
@@ -2311,8 +2331,11 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
 
         if phase == "walls_init" then
             wallState = initWallExtraction()
+            asyncProf.wallInitMs = (os.clock() - tTick0) * 1000.0
             logSlowTick()
             if not wallState then
+                Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallInit=%.1fms(cached) walls=0",
+                    totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs, asyncProf.wallInitMs))
                 finishAsyncBuild()
                 return
             end
@@ -2342,11 +2365,17 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
                     end
                 end
             end
+            local msWall = (os.clock() - tTick0) * 1000.0
+            asyncProf.wallSlices = asyncProf.wallSlices + 1
+            asyncProf.wallMs = asyncProf.wallMs + msWall
+            if msWall > asyncProf.wallMaxMs then asyncProf.wallMaxMs = msWall end
+            if msWall > 10.0 then logSlowTick() end
             if ws.idx <= ws.num then
                 ExecuteInGameThreadAfterFrames(frameStride, pumpAsyncBuild)
                 return
             end
 
+            local tWFin0 = os.clock()
             -- FCharacterCollider Min/Max are always Q16.16 fixed-point meters -> convert directly to cm
             local scale = 100.0 / 65536.0
 
@@ -2378,6 +2407,10 @@ function StationData.BuildStationFloorMapAsync(station, walkFrame, playerX, play
                     end
                 end
             end
+            local wallFinMs = (os.clock() - tWFin0) * 1000.0
+            Core.Log(string.format("[StationMapProf] ScanAsyncDone mach=%d(slices=%d total=%.1fms max=%.1fms) wallInit=%.1fms wallScan=%d->%d(slices=%d total=%.1fms max=%.1fms merge=%.1fms)",
+                totalM, asyncProf.machSlices, asyncProf.machMs, asyncProf.machMaxMs,
+                asyncProf.wallInitMs, ws.num, #extractedWalls, asyncProf.wallSlices, asyncProf.wallMs, asyncProf.wallMaxMs, wallFinMs))
             finishAsyncBuild()
         end
     end

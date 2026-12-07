@@ -195,8 +195,137 @@ Perf = {
     MapKeys = nil,
 }
 
+-- Comprehensive Station Map performance & FPS profiler (logs under [StationMapProf])
+Perf.Prof = {
+    lastTick = nil,
+    lastDtMs = 16.67,
+    lastFps = 60.0,
+    winStart = 0.0,
+    winFrames = 0,
+    winSumDt = 0.0,
+    winMaxDt = 0.0,
+    winMaxLua = 0.0,
+    winHadActivity = false,
+    activePumps = {},
+    curEvents = {},
+    prevEvents = {},
+    openStart = 0.0,
+}
+
+function Perf.Prof.Reset()
+    local P = Perf.Prof
+    local now = os.clock()
+    P.lastTick = nil
+    P.lastDtMs = 16.67
+    P.lastFps = 60.0
+    P.winStart = now
+    P.winFrames = 0
+    P.winSumDt = 0.0
+    P.winMaxDt = 0.0
+    P.winMaxLua = 0.0
+    P.winHadActivity = false
+    P.activePumps = {}
+    P.curEvents = {}
+    P.prevEvents = {}
+    P.openStart = now
+end
+
+function Perf.Prof.NoteEvent(tag)
+    local P = Perf.Prof
+    if #P.curEvents < 16 then
+        P.curEvents[#P.curEvents + 1] = tag
+    end
+    P.winHadActivity = true
+end
+
+function Perf.Prof.SetPump(name, active)
+    local P = Perf.Prof
+    P.activePumps[name] = active and true or nil
+    if active then P.winHadActivity = true end
+end
+
+function Perf.Prof.ActivePumpsStr()
+    local out = {}
+    for k, v in pairs(Perf.Prof.activePumps) do
+        if v then out[#out + 1] = k end
+    end
+    table.sort(out)
+    return (#out > 0) and table.concat(out, ",") or "none"
+end
+
+function Perf.Prof.GetCanvasCounts()
+    local selN, prevN = 0, 0
+    if MapUI and Core.IsValidObj(MapUI.SelectionCanvas) and MapUI.SelectionCanvas.GetChildrenCount then
+        local ok, n = pcall(function() return MapUI.SelectionCanvas:GetChildrenCount() end)
+        if ok and n then selN = n end
+    end
+    if MapUI and Core.IsValidObj(MapUI.GhostPreviewCanvas) and MapUI.GhostPreviewCanvas.GetChildrenCount then
+        local ok, n = pcall(function() return MapUI.GhostPreviewCanvas:GetChildrenCount() end)
+        if ok and n then prevN = n end
+    end
+    return selN, prevN
+end
+
+function Perf.Prof.GetFpsStr()
+    return string.format("%.1ffps(dt=%.1fms)", Perf.Prof.lastFps or 0.0, Perf.Prof.lastDtMs or 0.0)
+end
+
+function Perf.Prof.OnTickStart(now)
+    local P = Perf.Prof
+    if P.lastTick then
+        local dtMs = (now - P.lastTick) * 1000.0
+        if dtMs > 0.1 and dtMs < 10000.0 then
+            P.lastDtMs = dtMs
+            P.lastFps = 1000.0 / dtMs
+            P.winFrames = P.winFrames + 1
+            P.winSumDt = P.winSumDt + dtMs
+            if dtMs > P.winMaxDt then P.winMaxDt = dtMs end
+        end
+    end
+    P.lastTick = now
+    P.prevEvents = P.curEvents
+    P.curEvents = {}
+end
+
+function Perf.Prof.OnTickEnd(tStart)
+    local P = Perf.Prof
+    local now = os.clock()
+    local tickLuaMs = (now - tStart) * 1000.0
+    if tickLuaMs > P.winMaxLua then P.winMaxLua = tickLuaMs end
+
+    local dtMs = P.lastDtMs or 16.67
+    if P.winFrames > 1 and (dtMs >= 25.0 or tickLuaMs >= 10.0) then
+        local selW, prevW = P.GetCanvasCounts()
+        local prevStr = (#P.prevEvents > 0) and table.concat(P.prevEvents, ";") or "none"
+        local curStr = (#P.curEvents > 0) and table.concat(P.curEvents, ";") or "none"
+        Core.Log(string.format("[StationMapProf] HITCH dt=%.1fms (%.1ffps) tickLua=%.1fms prev=[%s] cur=[%s] pumps=[%s] mode=%s ghosts=%d selW=%d prevW=%d",
+            dtMs, 1000.0 / math.max(0.1, dtMs), tickLuaMs, prevStr, curStr, P.ActivePumpsStr(),
+            tostring(InteractionMode), #PendingGhosts, selW, prevW))
+    end
+
+    if (now - P.winStart) >= 1.0 and P.winFrames > 0 then
+        local avgDt = P.winSumDt / P.winFrames
+        local avgFps = (avgDt > 0.1) and (1000.0 / avgDt) or 0.0
+        local minFps = (P.winMaxDt > 0.1) and (1000.0 / P.winMaxDt) or 0.0
+        local hasPumps = (next(P.activePumps) ~= nil)
+        if avgFps < 55.0 or P.winMaxDt >= 22.0 or P.winHadActivity or hasPumps then
+            local selW, prevW = P.GetCanvasCounts()
+            Core.Log(string.format("[StationMapProf] FPS avg=%.1f min=%.1f worstDt=%.1fms worstTickLua=%.1fms frames=%d mode=%s ghosts=%d selW=%d prevW=%d pumps=[%s]",
+                avgFps, minFps, P.winMaxDt, P.winMaxLua, P.winFrames,
+                tostring(InteractionMode), #PendingGhosts, selW, prevW, P.ActivePumpsStr()))
+        end
+        P.winStart = now
+        P.winFrames = 0
+        P.winSumDt = 0.0
+        P.winMaxDt = 0.0
+        P.winMaxLua = 0.0
+        P.winHadActivity = false
+    end
+end
+
 function Perf.InvalidateSelectionCache()
     if MapUI and Core.IsValidObj(MapUI.SelectionInvBox) and MapUI.SelectionInvBox.InvalidateLayoutAndVolatility then
+        Perf.Prof.NoteEvent("InvalidateSel")
         pcall(function() MapUI.SelectionInvBox:InvalidateLayoutAndVolatility() end)
     end
 end
@@ -3217,12 +3346,21 @@ UpdateActionBar = function(force)
         return
     end
     Perf.LastPendingSig = sig
+    local tAct0 = os.clock()
     local pc = Core.GetLocalPlayerController()
     local matSummary = (pendingN > 0) and ComputePendingMaterialSummary(pc) or { isCreative = false, hasMissing = false, entries = {} }
+    local tAct1 = os.clock()
     local hasMissing = (pendingN > 0) and (matSummary.hasMissing == true)
     local canApply = (pendingN > 0) and (not ApplyInProgress) and (not hasMissing)
 
     RefreshModificationCostPanel(matSummary, pc)
+    local tAct2 = os.clock()
+    if pendingN > 0 or ((tAct2 - tAct0) * 1000.0) >= 2.0 then
+        local totMs = (tAct2 - tAct0) * 1000.0
+        Perf.Prof.NoteEvent(string.format("ActionBar(%.1fms)", totMs))
+        Core.Log(string.format("[StationMapProf] UpdateActionBar total=%.1fms mat=%.1fms costUI=%.1fms ghosts=%d dels=%d entries=%d %s",
+            totMs, (tAct1 - tAct0) * 1000.0, (tAct2 - tAct1) * 1000.0, #PendingGhosts, delCount, #(matSummary.entries or {}), Perf.Prof.GetFpsStr()))
+    end
 
     if Core.IsValidObj(MapUI.ValidationBox) then
         pcall(function()
@@ -3552,12 +3690,17 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
                 local pIdx = 1
                 local totalP = #clipSnap
                 local pTicks = 0
+                local pTotalMs, pMaxMs, pWorstDt = 0.0, 0.0, 0.0
+                local pWall0 = os.clock()
+                Perf.Prof.SetPump("ghostPreview", true)
 
                 local function pumpGhostPreview()
                     if myPreviewGen ~= Perf.GhostPreviewGen or GhostPreviewSig ~= sig or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.GhostPreviewCanvas) then
+                        Perf.Prof.SetPump("ghostPreview", false)
                         return
                     end
-                    local budgetEnd = os.clock() + 0.0028
+                    local tp0 = os.clock()
+                    local budgetEnd = tp0 + 0.0028
                     local built = 0
                     while pIdx <= totalP and (built < 12 or os.clock() < budgetEnd) and built < 50 do
                         local item = clipSnap[pIdx]
@@ -3594,10 +3737,21 @@ RefreshDynamicOverlay = function(preHoveredPort, preHoveredMachine, hasPreHover)
                     pTicks = pTicks + 1
                     local isDone = (pIdx > totalP)
                     if (isDone or (pTicks % 8) == 0) and Core.IsValidObj(MapUI.GhostPreviewInvBox) and MapUI.GhostPreviewInvBox.InvalidateLayoutAndVolatility then
+                        Perf.Prof.NoteEvent("InvalidatePreview")
                         pcall(function() MapUI.GhostPreviewInvBox:InvalidateLayoutAndVolatility() end)
                     end
+                    local sms = (os.clock() - tp0) * 1000.0
+                    pTotalMs = pTotalMs + sms
+                    if sms > pMaxMs then pMaxMs = sms end
+                    if (Perf.Prof.lastDtMs or 0) > pWorstDt then pWorstDt = Perf.Prof.lastDtMs end
+                    Perf.Prof.NoteEvent(string.format("GhostPrev(%d,%.1fms)", built, sms))
                     if not isDone then
                         ExecuteInGameThreadAfterFrames(1, pumpGhostPreview)
+                    else
+                        Perf.Prof.SetPump("ghostPreview", false)
+                        local _, prevW = Perf.Prof.GetCanvasCounts()
+                        Core.Log(string.format("[StationMapProf] GhostPreviewDone items=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms prevW=%d",
+                            totalP, pTicks, pTotalMs, pMaxMs, (os.clock() - pWall0) * 1000.0, pWorstDt, prevW))
                     end
                 end
                 pumpGhostPreview()
@@ -3910,12 +4064,17 @@ local function AppendGhostsToSelectionCanvas(newGhosts, onDone)
     local gIdx = 1
     local totalG = #newGhosts
     local gTicks = 0
+    local gTotalMs, gMaxMs, gWorstDt = 0.0, 0.0, 0.0
+    local gWall0 = os.clock()
+    Perf.Prof.SetPump("appendGhosts", true)
 
     local function pumpAppend()
         if (Perf.SelRenderGen or 0) ~= myFullGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then
+            Perf.Prof.SetPump("appendGhosts", false)
             return
         end
-        local budgetEnd = os.clock() + 0.0028
+        local tg0 = os.clock()
+        local budgetEnd = tg0 + 0.0028
         local ops = 0
         while gIdx <= totalG and (ops < 12 or os.clock() < budgetEnd) and ops < 60 do
             local gp = newGhosts[gIdx]
@@ -3930,10 +4089,21 @@ local function AppendGhostsToSelectionCanvas(newGhosts, onDone)
         if isDone or (gTicks % 8) == 0 then
             Perf.InvalidateSelectionCache()
         end
+        local sms = (os.clock() - tg0) * 1000.0
+        gTotalMs = gTotalMs + sms
+        if sms > gMaxMs then gMaxMs = sms end
+        if (Perf.Prof.lastDtMs or 0) > gWorstDt then gWorstDt = Perf.Prof.lastDtMs end
+        Perf.Prof.NoteEvent(string.format("AppendGhosts(%d,%.1fms)", ops, sms))
         if not isDone then
             ExecuteInGameThreadAfterFrames(1, pumpAppend)
-        elseif type(onDone) == "function" then
-            onDone()
+        else
+            Perf.Prof.SetPump("appendGhosts", false)
+            local selW = select(1, Perf.Prof.GetCanvasCounts())
+            Core.Log(string.format("[StationMapProf] AppendGhostsDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d compact=%s",
+                totalG, gTicks, gTotalMs, gMaxMs, (os.clock() - gWall0) * 1000.0, gWorstDt, selW, tostring(compactGhosts)))
+            if type(onDone) == "function" then
+                onDone()
+            end
         end
     end
     pumpAppend()
@@ -3981,15 +4151,20 @@ local function RefreshSelectionLayer(selectionOnly)
         local selHighlightCol = { R = COLORS.Selected.R, G = COLORS.Selected.G, B = COLORS.Selected.B, A = 0.46 }
         local sIdx = 1
         local sTicks = 0
+        local sTotalMs, sMaxMs, sWorstDt = 0.0, 0.0, 0.0
+        local sWall0 = os.clock()
+        Perf.Prof.SetPump("selOnly", true)
         local function addTrackedSelBorder(bx, by, w, h, col, z)
             local b = AddBorderFast(outer, MapUI.SelectionCanvas, bx, by, w, h, col, z)
             if b then Perf.SelHighlightWidgets[#Perf.SelHighlightWidgets + 1] = b end
         end
         local function pumpSelOnly()
             if mySelOnlyGen ~= Perf.SelOnlyGen or not IsMapOpen() or not MapUI or not Core.IsValidObj(MapUI.SelectionCanvas) then
+                Perf.Prof.SetPump("selOnly", false)
                 return
             end
-            local budgetEnd = os.clock() + 0.0028
+            local ts0 = os.clock()
+            local budgetEnd = ts0 + 0.0028
             local ops = 0
             while sIdx <= #selList and (ops < 20 or os.clock() < budgetEnd) and ops < 120 do
                 local rm = selList[sIdx]
@@ -4010,8 +4185,20 @@ local function RefreshSelectionLayer(selectionOnly)
             if isDone or (sTicks % 8) == 0 then
                 Perf.InvalidateSelectionCache()
             end
+            local sms = (os.clock() - ts0) * 1000.0
+            sTotalMs = sTotalMs + sms
+            if sms > sMaxMs then sMaxMs = sms end
+            if (Perf.Prof.lastDtMs or 0) > sWorstDt then sWorstDt = Perf.Prof.lastDtMs end
+            Perf.Prof.NoteEvent(string.format("SelOnly(%d,%.1fms)", ops, sms))
             if not isDone then
                 ExecuteInGameThreadAfterFrames(1, pumpSelOnly)
+            else
+                Perf.Prof.SetPump("selOnly", false)
+                if #selList > 5 or sTotalMs >= 2.0 then
+                    local selW = select(1, Perf.Prof.GetCanvasCounts())
+                    Core.Log(string.format("[StationMapProf] SelOnlyDone count=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms selW=%d",
+                        #selList, sTicks, sTotalMs, sMaxMs, (os.clock() - sWall0) * 1000.0, sWorstDt, selW))
+                end
             end
         end
         pumpSelOnly()
@@ -4093,6 +4280,9 @@ end
 
 RefreshStationMapCanvas = function(machinesOnly)
     if not MapUI or not Core.IsValidObj(MapUI.MapCanvas) then return end
+    local tRC0 = os.clock()
+    local rcTimings = { fit = 0, clear = 0, grid = 0, geom = 0, rects = 0, rtCreate = 0, addWalls = 0, sortQ = 0 }
+    Perf.Prof.NoteEvent("RefreshCanvas")
 
     local mCanvas = Core.IsValidObj(MapUI.MachineCanvas) and MapUI.MachineCanvas or MapUI.MapCanvas
     if mCanvas == MapUI.MapCanvas then
@@ -4831,8 +5021,10 @@ RefreshStationMapCanvas = function(machinesOnly)
             local function pumpRT()
                 if Perf.ActiveRT ~= rtFloor or not IsMapOpen() then
                     rtPumpRunning = false
+                    Perf.Prof.SetPump("rtPump", false)
                     return
                 end
+                Perf.Prof.SetPump("rtPump", true)
 
                 -- Phase 1 & 2 interleaved on SEPARATE frames (never stacking machine indexing + RT GPU alloc on the same frame!)
                 if rtFloor.HasVisibleDirtyTiles() and ((rtDrawCount % 2) == 0 or idxCursor > #toIndexQueue) then
@@ -4840,18 +5032,21 @@ RefreshStationMapCanvas = function(machinesOnly)
                     rtDrawCount = rtDrawCount + 1
                     rtDrawSumMs = rtDrawSumMs + (drawMs or 0.0)
                     if (drawMs or 0.0) > rtDrawMaxMs then rtDrawMaxMs = drawMs or 0.0 end
+                    Perf.Prof.NoteEvent(string.format("RT_Draw(%.1fms)", drawMs or 0.0))
                     local nextFrames = ((drawMs or 0.0) > 4.0) and 2 or 1
                     if moreDirty or idxCursor <= #toIndexQueue then
                         ExecuteInGameThreadAfterFrames(nextFrames, pumpRT)
                     else
                         rtPumpRunning = false
+                        Perf.Prof.SetPump("rtPump", false)
                         logRTFloorDone()
                     end
                     return
                 end
 
                 if idxCursor <= #toIndexQueue then
-                    local budgetEnd = os.clock() + 0.0038
+                    local tIdx0 = os.clock()
+                    local budgetEnd = tIdx0 + 0.0038
                     local indexed = 0
                     local defer = (not rtWallsFlushed)
                     while idxCursor <= #toIndexQueue and (indexed < 35 or os.clock() < budgetEnd) and indexed < 240 do
@@ -4864,6 +5059,7 @@ RefreshStationMapCanvas = function(machinesOnly)
                             rtFloor.MarkTileCoordsDirty(curMe._rtTx, curMe._rtTy)
                         end
                     end
+                    Perf.Prof.NoteEvent(string.format("RT_Idx(%d,%.1fms)", indexed, (os.clock() - tIdx0) * 1000.0))
                     if idxCursor > #toIndexQueue and not rtWallsFlushed then
                         rtWallsFlushed = true
                         rtFloor.MarkAllTilesDirtySorted(ViewTransform.cx, ViewTransform.cy)
@@ -4884,6 +5080,7 @@ RefreshStationMapCanvas = function(machinesOnly)
                 end
 
                 rtPumpRunning = false
+                Perf.Prof.SetPump("rtPump", false)
                 logRTFloorDone()
             end
 
@@ -5746,6 +5943,9 @@ RefreshStationMapCanvas = function(machinesOnly)
     RefreshSelectionLayer()
     ApplyViewTransform()
     RefreshDynamicOverlay()
+    Core.Log(string.format("[StationMapProf] RefreshCanvasDone total=%.1fms machinesOnly=%s floor=%d walls=%d mach=%d %s",
+        (os.clock() - tRC0) * 1000.0, tostring(machinesOnly == true), SelectedFloorIdx,
+        (floor and floor.walls and #floor.walls) or 0, (floor and floor.machines and #floor.machines) or 0, Perf.Prof.GetFpsStr()))
 end
 
 --------------------------------------------------------------------------------
@@ -5939,6 +6139,7 @@ local function ProposeDeleteSelected()
 end
 
 local function CopySelectedMachines()
+    local tCopy0 = os.clock()
     Clipboard = {}
     local list = {}
     for _, entry in pairs(SelectedMachines) do
@@ -6023,6 +6224,9 @@ local function CopySelectedMachines()
     PendingRotationDeg = 0
     RefreshSelectionLayer(true)
     RefreshDynamicOverlay()
+    local copyMs = (os.clock() - tCopy0) * 1000.0
+    Perf.Prof.NoteEvent(string.format("Copy(%d,%.1fms)", #Clipboard, copyMs))
+    Core.Log(string.format("[StationMapProf] Copy count=%d took=%.1fms %s", #Clipboard, copyMs, Perf.Prof.GetFpsStr()))
 end
 
 local function CommitPendingGhosts()
@@ -6402,6 +6606,8 @@ local function HandleMapLeftClick(mx, my, isShift)
     end
 
     if InteractionMode == "Paste" and #Clipboard > 0 then
+        local tPasteClick0 = os.clock()
+        Perf.Prof.NoteEvent(string.format("PasteClick(%d)", #Clipboard))
         local pc = Core.GetLocalPlayerController()
         local anchorSx = SnapAxisToCellGrid(wx, ViewTransform.gridOriginX, 1)
         local anchorSy = SnapAxisToCellGrid(wy, ViewTransform.gridOriginY, 1)
@@ -6629,6 +6835,7 @@ local function HandleMapLeftClick(mx, my, isShift)
         end
 
         local function commitStagedPaste()
+            local tCommit0 = os.clock()
             if not IsMapOpen() or SelectedFloorIdx ~= pasteFloorIdx then return end
             if #staged == 0 then
                 UpdateStatusBanner(skippedBlocked > 0 and "Cannot overwrite existing incompatible machines here" or "Paste inside a station module")
@@ -6664,6 +6871,10 @@ local function HandleMapLeftClick(mx, my, isShift)
             if replacedGhostCount > 0 then
                 Perf.RemoveGhostWidgets(replacedGhostIds)
             end
+            local commitMs = (os.clock() - tCommit0) * 1000.0
+            Perf.Prof.NoteEvent(string.format("CommitPaste(%d,%.1fms)", #staged, commitMs))
+            Core.Log(string.format("[StationMapProf] PasteCommit staged=%d skipped=%d replaced=%d totalPending=%d commit=%.1fms %s",
+                #staged, skippedBlocked, replacedGhostCount, #PendingGhosts, commitMs, Perf.Prof.GetFpsStr()))
             AppendGhostsToSelectionCanvas(staged, function()
                 if IsMapOpen() and SelectedFloorIdx == pasteFloorIdx then
                     RefreshSelectionLayer(true)
@@ -6677,24 +6888,47 @@ local function HandleMapLeftClick(mx, my, isShift)
             end
         end
 
+        local pasteSetupMs = (os.clock() - tPasteClick0) * 1000.0
+        Core.Log(string.format("[StationMapProf] PasteClickStart clip=%d setup=%.1fms subPlats=%d subWalls=%d totalPending=%d %s",
+            totalC, pasteSetupMs, subPlats and #subPlats or 0, subWalls and #subWalls or 0, #PendingGhosts, Perf.Prof.GetFpsStr()))
+
         if totalC <= 50 then
+            local tVal0 = os.clock()
             for i = 1, totalC do
                 validateOnePasteItem(clipSnap[i])
             end
+            Core.Log(string.format("[StationMapProf] PasteValidateSync clip=%d took=%.1fms staged=%d skipped=%d %s",
+                totalC, (os.clock() - tVal0) * 1000.0, #staged, skippedBlocked, Perf.Prof.GetFpsStr()))
             commitStagedPaste()
         else
+            local vSlices, vTotalMs, vMaxMs, vWorstDt = 0, 0.0, 0.0, 0.0
+            local vWall0 = os.clock()
+            Perf.Prof.SetPump("pasteValidate", true)
             local function pumpPasteValidate()
-                if not IsMapOpen() or SelectedFloorIdx ~= pasteFloorIdx then return end
-                local budgetEnd = os.clock() + 0.0028
+                if not IsMapOpen() or SelectedFloorIdx ~= pasteFloorIdx then
+                    Perf.Prof.SetPump("pasteValidate", false)
+                    return
+                end
+                local tv0 = os.clock()
+                local budgetEnd = tv0 + 0.0028
                 local ops = 0
                 while cIdx <= totalC and (ops < 25 or os.clock() < budgetEnd) and ops < 120 do
                     validateOnePasteItem(clipSnap[cIdx])
                     cIdx = cIdx + 1
                     ops = ops + 1
                 end
+                local sms = (os.clock() - tv0) * 1000.0
+                vSlices = vSlices + 1
+                vTotalMs = vTotalMs + sms
+                if sms > vMaxMs then vMaxMs = sms end
+                if (Perf.Prof.lastDtMs or 0) > vWorstDt then vWorstDt = Perf.Prof.lastDtMs end
+                Perf.Prof.NoteEvent(string.format("PasteVal(%d,%.1fms)", ops, sms))
                 if cIdx <= totalC then
                     ExecuteInGameThreadAfterFrames(1, pumpPasteValidate)
                 else
+                    Perf.Prof.SetPump("pasteValidate", false)
+                    Core.Log(string.format("[StationMapProf] PasteValidateAsync clip=%d slices=%d luaTotal=%.1fms maxSlice=%.1fms wall=%.0fms worstDt=%.1fms staged=%d skipped=%d",
+                        totalC, vSlices, vTotalMs, vMaxMs, (os.clock() - vWall0) * 1000.0, vWorstDt, #staged, skippedBlocked))
                     commitStagedPaste()
                 end
             end
@@ -6932,9 +7166,12 @@ local function EnsureInputPoll()
             InputPollActive = false
             return
         end
+        local tTickStart = os.clock()
+        Perf.Prof.OnTickStart(tTickStart)
 
         local pc = Core.GetLocalPlayerController()
         if not Core.IsValidObj(pc) then
+            Perf.Prof.OnTickEnd(tTickStart)
             ExecuteInGameThreadAfterFrames(1, Tick)
             return
         end
@@ -7167,6 +7404,7 @@ local function EnsureInputPoll()
             end
         end
 
+        Perf.Prof.OnTickEnd(tTickStart)
         ExecuteInGameThreadAfterFrames(1, Tick)
     end
 
@@ -7546,6 +7784,8 @@ local function OpenStationMap()
     if ActiveMapWin ~= nil or MapUI ~= nil or Perf.ActiveRT ~= nil then
         DestroyStationMap(true)
     end
+    Perf.Prof.Reset()
+    local tOpenUI0 = os.clock()
 
     local isPlainRoot = false
     local win = Core.CreateUserWidget("/Script/UMG.UserWidget", pc, pc)
@@ -8463,8 +8703,8 @@ local function OpenStationMap()
         UpdateStatusBanner("Loading station layout...")
     end
     local t2 = os.clock()
-    Core.Log(string.format("[StationMap] OpenTiming build=%.0fms canvas=%.0fms total=%.0fms async=%s floor=%d machines=%d walls=%d ports=%d",
-        (t1 - t0) * 1000.0, (t2 - t1) * 1000.0, (t2 - t0) * 1000.0, tostring(isAsyncBuild),
+    Core.Log(string.format("[StationMapProf] OpenTiming ui=%.0fms scanSync=%.0fms canvas=%.0fms total=%.0fms async=%s floor=%d machines=%d walls=%d ports=%d",
+        (t0 - tOpenUI0) * 1000.0, (t1 - t0) * 1000.0, (t2 - t1) * 1000.0, (t2 - tOpenUI0) * 1000.0, tostring(isAsyncBuild),
         SelectedFloorIdx, #RenderedMachines,
         (CurrentFloors[SelectedFloorIdx] and CurrentFloors[SelectedFloorIdx].walls and #CurrentFloors[SelectedFloorIdx].walls) or 0,
         #RenderedPorts))
