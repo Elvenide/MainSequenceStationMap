@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="icon.png" alt="Elvenide's Station Map" width="128" height="128" />
+</p>
+
 # Elvenide's Station Map
 
 **Elvenide's Station Map** is an interactive fullscreen 2D station map for **Main Sequence** with floor switching, live machine/player tracking, copy-paste, delete, and ghost build planning, built with UE4SS Lua.
